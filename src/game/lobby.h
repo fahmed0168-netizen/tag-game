@@ -20,6 +20,7 @@ struct LobbyPlayer {
 struct Lobby {
   std::string roomName = "MY ROOM";
   std::string code = "----";
+  std::string codeAddress = "";   // what the code actually dials, shown so a mismatch is visible
   int modeIndex = 0;
   int mapIndex = 0;
   int maxPlayers = 10;

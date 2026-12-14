@@ -11,7 +11,7 @@ cosmetics and audio come later.
 
 ## Download
 
-Grab `TAG-GAME-v0.6.0-win64.zip` from the [latest release](../../releases/latest),
+Grab `TAG-GAME-v0.6.1-win64.zip` from the [latest release](../../releases/latest),
 unzip it anywhere and run `TAG-GAME.exe`. No installer, no runtime, no .NET, no
 Visual C++ redistributable.
 
@@ -126,7 +126,9 @@ shows the name, the code, the mode, the map and the player count; the player lis
 host and who is ready.
 
 **LAN only.** There is no matchmaking, relay or lobby service, and the browser is a UDP beacon
-on port 7778 that hosts answer. Four maps from the design document are listed in the map field
+on port 7778 that hosts answer. The room code the host shows encodes its LAN address and port,
+and the panel prints the address the code dials next to it, so a mismatch is visible instead of
+silent. Four maps from the design document are listed in the map field
 and marked as not in this build until the maps phase; one map is playable.
 
 ## Multiplayer

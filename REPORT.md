@@ -457,10 +457,11 @@ rejection.
   and the host's own LAN address). Nothing crossed between two physical machines.
 - **No service exists for browse or matchmaking**, by design: the browser is a beacon on the LAN
   and the UI says "LAN only" where that matters.
-- **The host's own displayed code is loopback-based.** It encodes 127.0.0.1 and the room port,
-  which is right for a second process on the same machine and wrong across a LAN. A LAN player
-  should use Browse Rooms, which builds the code from the address the scan actually reached, or
-  type the host's IP. This is a real wart, not a hidden one.
+- **The host's code now encodes its LAN address** (fixed in v0.6.1). It is read from a UDP
+  socket that is connected to a public address so the local end is known, with 127.0.0.1 only as
+  a fallback when there is no LAN route. The room panel prints the address the code dials beside
+  it. Proven: the host printed `LXHLZMSCNFC7 dials 172.20.23.117:7850 (LAN address)` and a second
+  process decoded that code to the same LAN address and joined.
 - **The code-entry screen was not driven by a human or by scripted keystrokes.** The join path it
   calls (decode, then connect) is the one proven above with `--code`, and the text field itself
   only appends typed characters.

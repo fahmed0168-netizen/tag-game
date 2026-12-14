@@ -60,6 +60,32 @@ uint32_t ipFromString(const std::string& a){
   return (p1<<24)|(p2<<16)|(p3<<8)|p4;
 }
 
+void ipToString(uint32_t ip, char* out, size_t outLen){
+  snprintf(out, outLen, "%u.%u.%u.%u", (ip>>24)&0xFF, (ip>>16)&0xFF, (ip>>8)&0xFF, ip&0xFF);
+}
+
+uint32_t detectLanAddress(){
+  ENetSocket s = enet_socket_create(ENET_SOCKET_TYPE_DATAGRAM);
+  if(s == ENET_SOCKET_NULL) return 0;
+  ENetAddress probe;
+  uint32_t ip = 0;
+  if(enet_address_set_host(&probe, "8.8.8.8") == 0){
+    probe.port = 53;
+    // a UDP connect sends nothing; it only fixes the route, so the socket knows its own address
+    if(enet_socket_connect(s, &probe) == 0){
+      ENetAddress local;
+      char buf[64] = {0};
+      if(enet_socket_get_address(s, &local) == 0 && enet_address_get_host_ip(&local, buf, sizeof(buf)) == 0){
+        uint32_t v = ipFromString(buf);
+        // a loopback answer means there is no LAN route, which is the fallback case
+        if((v >> 24) != 127 && v != 0) ip = v;
+      }
+    }
+  }
+  enet_socket_destroy(s);
+  return ip;
+}
+
 // ------------------------------------------------------------------ beacon
 bool Discovery::startBeacon(int roomPort, const std::string& roomName, const std::string& code, bool privateRoom){
   if(beaconHost_) return true;

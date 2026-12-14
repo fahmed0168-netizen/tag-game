@@ -1492,7 +1492,8 @@ static void renderLobbyScreen(App& app){
   char buf[220];
   snprintf(buf, sizeof(buf), "ROOM  %s", app.lobby.roomName.c_str());
   r.drawText(20.0f*s, 18.0f*s, s*1.15f, Vec3(0.60f,0.92f,0.75f), 1.0f, buf);
-  snprintf(buf, sizeof(buf), "CODE  %s   %s   %d/%d", app.lobby.code.c_str(),
+  snprintf(buf, sizeof(buf), "CODE  %s  ->  %s   %s   %d/%d", app.lobby.code.c_str(),
+           app.lobby.codeAddress.empty() ? "?" : app.lobby.codeAddress.c_str(),
            app.lobby.privateRoom ? "PRIVATE" : "LAN", (int)app.lobby.players.size(), app.lobby.maxPlayers);
   r.drawText(20.0f*s, 36.0f*s, s*0.95f, Vec3(0.80f,0.85f,0.92f), 1.0f, buf);
   snprintf(buf, sizeof(buf), "MODE  %s", modeNameForLobbyIndex(app.lobby.modeIndex));
@@ -1910,7 +1911,13 @@ static int runInteractive(App& app, AppConfig& cfg){
       app.lobbyPlayers.resize(1);
       app.lobbyPlayers[0].name = "HOST";
       app.myId = 0;
-      app.lobby.code = net::encodeRoomCode((127u<<24)|1u, (uint16_t)cfg.netPort);
+      uint32_t lanIp = net::detectLanAddress();
+      uint32_t codeIp = lanIp ? lanIp : ((127u<<24)|1u);
+      app.lobby.code = net::encodeRoomCode(codeIp, (uint16_t)cfg.netPort);
+      { char ipb[32]; net::ipToString(codeIp, ipb, sizeof(ipb));
+        char buf2[96]; snprintf(buf2, sizeof(buf2), "%s:%d", ipb, cfg.netPort); app.lobby.codeAddress = buf2; }
+      logLine("[lobby] room code %s dials %s (%s)", app.lobby.code.c_str(), app.lobby.codeAddress.c_str(),
+              lanIp ? "LAN address" : "no LAN address, loopback fallback");
       app.server.start((uint16_t)cfg.netPort, app.lobby.maxPlayers);
       app.server.broadcastRoomState(app.lobby);
       app.discovery.startBeacon(cfg.netPort, app.lobby.roomName, app.lobby.code, app.lobby.privateRoom);

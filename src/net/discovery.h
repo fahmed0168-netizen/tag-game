@@ -34,6 +34,10 @@ struct RoomBeacon {
 std::string encodeRoomCode(uint32_t ipHostOrder, uint16_t port);
 bool decodeRoomCode(const std::string& code, std::string& address, int& port);
 uint32_t ipFromString(const std::string& address);
+void ipToString(uint32_t ipHostOrder, char* out, size_t outLen);
+// The address this machine would use on the LAN: a UDP socket is connected to a public address
+// (nothing is sent) and the local end of it is read back. 0 when there is no LAN address.
+uint32_t detectLanAddress();
 
 class Discovery {
 public:
