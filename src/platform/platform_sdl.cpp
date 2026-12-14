@@ -1,13 +1,16 @@
 #if !defined(_WIN32)
 #include <SDL.h>
 #include <cstring>
+#include "../core/log.h"
 #include "platform.h"
+#include "../audio/audio.h"
 
 namespace tag {
 
 class SdlPlatform : public Platform {
 public:
   bool buttonDown_ = false;
+  SDL_AudioDeviceID dev_ = 0;
   bool init(const char* title, int w, int h, bool fullscreen) override {
     if(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_TIMER) != 0) return false;
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
@@ -91,6 +94,36 @@ public:
   void setMouseCapture(bool on) override { SDL_SetRelativeMouseMode(on ? SDL_TRUE : SDL_FALSE); SDL_ShowCursor(on ? SDL_DISABLE : SDL_ENABLE); }
   const char* name() const override { return "sdl2"; }
   void injectMouse(float x, float y, bool click) override;
+  bool startAudio(Audio& a) override {
+    if(SDL_InitSubSystem(SDL_INIT_AUDIO) != 0){ logLine("[audio] SDL audio init failed: %s", SDL_GetError()); return false; }
+    SDL_AudioSpec want, got; SDL_zero(want);
+    want.freq = 44100; want.format = AUDIO_S16SYS; want.channels = 1; want.samples = 1024;
+    want.callback = &SdlPlatform::audioCb; want.userdata = &a;
+    dev_ = SDL_OpenAudioDevice(NULL, 0, &want, &got, 0);
+    if(!dev_){
+      logLine("[audio] SDL could not open an audio device: %s (driver %s)", SDL_GetError(),
+              SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "?");
+      return false;
+    }
+    logLine("[audio] SDL audio device open: driver %s, %d Hz, %d ch, %d frame buffers",
+            SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "?", got.freq, got.channels, got.samples);
+    SDL_PauseAudioDevice(dev_, 0);
+    return true;
+  }
+  void stopAudio() override {
+    if(dev_){ SDL_PauseAudioDevice(dev_, 1); SDL_CloseAudioDevice(dev_); dev_ = 0; }
+  }
+  static void audioCb(void* user, Uint8* stream, int len){
+    Audio* a = (Audio*)user;
+    int frames = len / 2;
+    int16_t tmp[2048];
+    while(frames > 0){
+      int n = frames > 2048 ? 2048 : frames;
+      a->mix(tmp, n);
+      memcpy(stream, tmp, (size_t)n * 2);
+      stream += n * 2; frames -= n;
+    }
+  }
   void injectMouseButton(float x, float y, int kind) override;
   bool canInjectMouse() const override { return true; }
 

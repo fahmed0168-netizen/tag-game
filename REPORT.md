@@ -582,3 +582,49 @@ with the number of failed routes.
 - **The other settings rows are still click-to-step** (invert axes, camera side, max players).
   They are switches and a count, not continuous values, so they are buttons; if he wants those as
   sliders too they should be, and that is not done.
+
+
+## Phase 8 - audio (v0.8.0)
+
+### What is in
+
+- **Real recordings only, no synthesised sound anywhere.** Eleven CC0 files were sourced from
+  OpenGameArt, each licence block read on its page before download, and every one is credited with
+  author, source URL and licence in `assets/audio/LICENSES.md`.
+- **A software mixer** (`src/audio/`) with 16 voices, per-voice gain, looping beds and a bank of
+  12 footstep one-shots cut out of a single footsteps recording. Two platform backends own the
+  device and pull samples from it: SDL on Linux, `waveOut` on Windows (winmm, no COM).
+- **Call sites that fire:** menu clicks, a footstep every 1.7 m of ground actually covered, one
+  ambience bed per map, and the menu loop.
+- **`--audiotest`** opens the device, plays every sound once, prints a line per sound with the
+  number of frames mixed and the peak sample, mixes each bed past its end to prove the loop wraps,
+  and then walks the local player in a real match to prove the footstep call site fires. It exits
+  non-zero on any failure.
+
+### What the numbers actually say
+
+SDL build, dummy audio driver (there is no sound card on this machine):
+`clips loaded 10, missing 0, silent 0, failures 0`; click 75,776 frames peak 11,528; confirm
+37,888 peak 7,434; back 75,776 peak 7,913; complete 151,552 peak 24,670; footstep 16,384 peak
+28,554; all four map beds and the menu loop `AUDIO PRESENT AND LOOPING` (peak after the loop point
+non-zero for each); then `walked 29.04 m in a match, 16 footstep sound(s) fired`.
+
+Windows exe under Wine: `waveOutOpen -> 2 (FAILED), waveOutGetNumDevs = 0`. Wine has no waveOut
+device here, so nothing is audible, but the same mixer ran on the Windows build and produced the
+same numbers, including `walked 29.04 m ... 16 footstep sound(s) fired`.
+
+### What is NOT true about audio
+
+- **Nothing has been heard.** No sound has been listened to on any platform. This machine has no
+  audio device: ALSA fails to open, and Wine exposes no waveOut device. What is proven is that the
+  mixer produces non-silent, correctly-looped sample data and that the call sites fire.
+- **Windows audible output is unverified.** The waveOut path is compiled and its open failure is
+  logged with a real return code, but it has never produced sound anywhere.
+- **These sounds do not exist yet, and are named rather than substituted:** jump, land, tag,
+  tagged, frozen, countdown, round start, round end. No recording was sourced for them, so those
+  events are silent.
+- **Loop seams are measured, not fixed by ear.** Two files had trailing silence and were trimmed
+  (`amb-rooftops-trimmed.wav` 115.30 s, `menu-loop-trimmed.wav` 118.28 s); `amb-industrial` still
+  has a 0.029-of-peak seam step and would benefit from a short crossfade before it is used as a bed.
+- The release zip carries the WAVs uncompressed, so it is about 63 MB. That is size for quality,
+  which matches how he has asked for builds before, but it is big and it is worth knowing.

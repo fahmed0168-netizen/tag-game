@@ -1,9 +1,12 @@
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <mmsystem.h>
 #include <cstdio>
 #include <cstring>
 #include "platform.h"
+#include "../audio/audio.h"
+#include "../core/log.h"
 
 namespace tag {
 
@@ -106,6 +109,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l){
 
 class Win32Platform : public Platform {
 public:
+  static const int kBufs = 4, kFrames = 1024;
+  HWAVEOUT wo_ = nullptr;
+  WAVEHDR hdr_[kBufs];
+  short data_[kBufs][kFrames];
+  HANDLE audioEvent_ = nullptr, thread_ = nullptr;
+  volatile bool running_ = false;
+  Audio* audio_ = nullptr;
   bool init(const char* title, int w, int h, bool fullscreen) override {
     HINSTANCE inst = GetModuleHandleW(nullptr);
     WNDCLASSEXW wc = {sizeof(wc)};
@@ -229,6 +239,66 @@ public:
 
   void sleepMs(int ms) override { Sleep(ms); }
   void setMouseCapture(bool on) override { g_mouseCaptured = on; ShowCursor(on ? FALSE : TRUE); }
+
+  // ---- audio: waveOut, the simple Win32 path (winmm, no COM, no device enumeration) ----
+  bool startAudio(Audio& a) override {
+    WAVEFORMATEX wf; ZeroMemory(&wf, sizeof(wf));
+    wf.wFormatTag = WAVE_FORMAT_PCM; wf.nChannels = 1; wf.nSamplesPerSec = 44100;
+    wf.wBitsPerSample = 16; wf.nBlockAlign = 2; wf.nAvgBytesPerSec = 44100*2;
+    audio_ = &a;
+    audioEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    MMRESULT r = waveOutOpen(&wo_, WAVE_MAPPER, &wf, (DWORD_PTR)audioEvent_, 0, CALLBACK_EVENT);
+    logLine("[audio] waveOutOpen -> %u (%s), waveOutGetNumDevs = %u", (unsigned)r,
+            r == MMSYSERR_NOERROR ? "success" : "FAILED", (unsigned)waveOutGetNumDevs());
+    if(r != MMSYSERR_NOERROR){
+      logLine("[audio] no waveOut device on this machine; the mixer still runs, nothing is played");
+      CloseHandle(audioEvent_); audioEvent_ = nullptr; audio_ = nullptr;
+      return false;
+    }
+    for(int i = 0; i < kBufs; ++i){
+      ZeroMemory(&hdr_[i], sizeof(WAVEHDR));
+      hdr_[i].lpData = (LPSTR)data_[i];
+      hdr_[i].dwBufferLength = kFrames*2;
+      MMRESULT p = waveOutPrepareHeader(wo_, &hdr_[i], sizeof(WAVEHDR));
+      if(p != MMSYSERR_NOERROR) logLine("[audio] prepare buffer %d -> %u", i, (unsigned)p);
+    }
+    running_ = true;
+    thread_ = CreateThread(nullptr, 0, &Win32Platform::audioThread, this, 0, nullptr);
+    logLine("[audio] waveOut running with %d buffers of %d frames", kBufs, kFrames);
+    return true;
+  }
+  void stopAudio() override {
+    running_ = false;
+    if(thread_){ WaitForSingleObject(thread_, 200); CloseHandle(thread_); thread_ = nullptr; }
+    if(wo_){
+      waveOutReset(wo_);
+      for(int i = 0; i < kBufs; ++i) waveOutUnprepareHeader(wo_, &hdr_[i], sizeof(WAVEHDR));
+      waveOutClose(wo_); wo_ = nullptr;
+    }
+    if(audioEvent_){ CloseHandle(audioEvent_); audioEvent_ = nullptr; }
+    audio_ = nullptr;
+  }
+  static DWORD WINAPI audioThread(LPVOID self){ ((Win32Platform*)self)->audioLoop(); return 0; }
+  void audioLoop(){
+    int next = 0, submitted = 0;
+    while(running_){
+      WAVEHDR& h = hdr_[next];
+      if(h.dwFlags & WHDR_DONE){
+        if(submitted > 0) waveOutUnprepareHeader(wo_, &h, sizeof(WAVEHDR));
+        audio_->mix(data_[next], kFrames);
+        h.dwFlags = 0; h.dwBufferLength = kFrames*2; h.lpData = (LPSTR)data_[next];
+        MMRESULT p = waveOutPrepareHeader(wo_, &h, sizeof(WAVEHDR));
+        MMRESULT w = waveOutWrite(wo_, &h, sizeof(WAVEHDR));
+        if(submitted < 4 || w != MMSYSERR_NOERROR)
+          logLine("[audio] buffer %d: prepare %u, write %u, frames %ld total", next, (unsigned)p,
+                  (unsigned)w, audio_->framesMixed());
+        ++submitted;
+        next = (next + 1) % kBufs;
+      } else {
+        WaitForSingleObject(audioEvent_, 20);
+      }
+    }
+  }
   const char* name() const override { return "win32"; }
 
 private:

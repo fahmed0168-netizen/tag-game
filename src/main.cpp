@@ -14,6 +14,7 @@
 #include "net/discovery.h"
 #include "game/lobby.h"
 #include "game/maps.h"
+#include "audio/audio.h"
 #include "ui/menu.h"
 #include "game/render_helpers.h"
 #include "tests/selftest.h"
@@ -60,6 +61,7 @@ struct AppConfig {
   int  shirtOverride = -1;      // --shirt N: set and save the cosmetic, exactly as the menu does
   float forceEnd = 0.0f;        // --forceend N: end the round after N seconds, for the stats test
   bool menuTest = false;        // --menutest: drive the menu with synthetic mouse events
+  bool audioTest = false;       // --audiotest: open the device, play every sound once, report
   bool uiShot = false;          // render the menu and the lobby headlessly and quit
   bool skipMenu = false;         // --match: straight into a match, the way the earlier builds started
   const char* roomName = "MY ROOM";
@@ -105,10 +107,13 @@ struct App {
   Screen screen = Screen::MainMenu;
   Menu menu;
   int uiPanel = 0;               // 0 main, 1 browse, 2 settings, 3 credits, 5 customize
+  Audio audio;                   // the mixer; the platform backend owns the device
   Profile profile;               // shirt colour and lifetime stats, saved between runs
   int shirtIndex = 0;            // the cosmetic the player picked, 0..7
   bool sliderDirty = false;      // a slider moved and the settings file needs writing
   bool roundCounted = false;     // one round counted once, not once per frame
+  int   stepsPlayed = 0;
+  float stepDist = 0.0f;         // distance walked since the last footstep sound
   float matchStart = -1.0f;      // wall clock when the match screen opened, for --forceend
   const char* profilePath = "tag-profile.txt";
   Lobby lobby;
@@ -1518,6 +1523,7 @@ static void lobbyMirrorFromSnapshot(App& app, float dt){
 // setup so the map the room shows is the map that is actually played.
 static void loadMapWorld(App& app, int index){
   buildMap(app.tw, index);
+  app.audio.playAmbience(index);              // each map has its own bed
   app.worldMesh = app.renderer.createMesh(app.tw.verts);
   app.player.spawn(app.tw.spawn);
   app.cam.reset(app.player.eyePos(), app.tw.spawnYaw);
@@ -1640,6 +1646,94 @@ static void renderLobbyScreen(App& app){
 }
 
 // Render the menu and the lobby headlessly, so the UI can be looked at without a desk.
+// Opens the device, plays every sound this build actually has once, mixes it through the real
+// mixer and reports what came out. This is the flag he can run on Windows in one command.
+// One footstep every 1.7 m of ground the local player actually covers. Kept in one place so the
+// audio test can drive the same code the game runs.
+static void updateFootsteps(App& app, float frameTime){
+  Participant* lp = app.match.local();
+  if(!lp) return;
+  if(!lp->move.grounded || lp->move.tel.speedH <= 0.6f) return;
+  app.stepDist += lp->move.tel.speedH * frameTime;
+  if(app.stepDist > 1.70f){
+    app.stepDist = 0.0f;
+    app.audio.play(Sfx::Footstep, 0.45f);
+    if(++app.stepsPlayed % 5 == 0)
+      logLine("[audio] footstep %d played, %ld frames mixed so far", app.stepsPlayed, app.audio.framesMixed());
+  }
+}
+
+static int runAudioTest(App& app, AppConfig& cfg){
+  int fails = 0, silent = 0, missing = 0;
+  auto probe = [&](const char* name, Sfx s){
+    const SoundClip* c = app.audio.clip(s);
+    if(!c){ logLine("[audiotest] %-10s NO RECORDING (not implemented)", name); ++missing; return; }
+    app.audio.play(s, 1.0f);
+    int want = (int)c->pcm.size() / (c->segments > 0 ? c->segments : 1);
+    std::vector<int16_t> buf(1024);
+    int peak = 0, mixed = 0;
+    while(mixed < want){
+      app.audio.mix(buf.data(), 1024);
+      for(int16_t v : buf){ int a = v < 0 ? -v : v; if(a > peak) peak = a; }
+      mixed += 1024;
+    }
+    logLine("[audiotest] %-10s mixed %d frames, peak %d -> %s", name, mixed, peak,
+            peak > 0 ? "AUDIO PRESENT" : "SILENT");
+    if(peak == 0) ++fails;
+    if(peak == 0) ++silent;
+  };
+  probe("click", Sfx::UiClick);
+  probe("confirm", Sfx::UiOn);
+  probe("back", Sfx::UiOff);
+  probe("complete", Sfx::UiComplete);
+  probe("footstep", Sfx::Footstep);
+  const char* bedNames[5] = { "forest bed", "industrial bed", "rooftops bed", "cavern bed", "menu loop" };
+  for(int i = 0; i < 5; ++i){
+    const SoundClip* c = app.audio.ambience(i);
+    if(!c){ logLine("[audiotest] %-10s NO RECORDING (not implemented)", bedNames[i]); ++missing; continue; }
+    app.audio.playAmbience(i);
+    std::vector<int16_t> buf(1024);
+    // mix past the end of the file, so a loop that stops at the end shows up as silence
+    int want = (int)c->pcm.size() + 4410;
+    int peak = 0, peakAfterLoop = 0, mixed = 0;
+    while(mixed < want){
+      app.audio.mix(buf.data(), 1024);
+      for(int16_t v : buf){ int a = v < 0 ? -v : v; if(a > peak) peak = a; if(mixed > (int)c->pcm.size() && a > peakAfterLoop) peakAfterLoop = a; }
+      mixed += 1024;
+    }
+    logLine("[audiotest] %-10s mixed %d frames (file is %d), peak %d, peak after the loop point %d -> %s",
+            bedNames[i], mixed, (int)c->pcm.size(), peak, peakAfterLoop,
+            (peak > 0 && peakAfterLoop > 0) ? "AUDIO PRESENT AND LOOPING" : "FAIL");
+    if(!(peak > 0 && peakAfterLoop > 0)) ++fails;
+  }
+  // the call site: walk the local player in a real match and count the footsteps that fire
+  app.match.setup(app.tw.world, 0, 2, app.tw.spawn, app.tw.spawnYaw);
+  if(Participant* lp = app.match.local()){
+    InputState walk; walk.forward = 1.0f; walk.sprint = true;
+    int stepsBefore = app.stepsPlayed;
+    InputState idle;
+    for(int i = 0; i < 1200 && app.match.phase() != RoundPhase::Playing; ++i)   // wait out the countdown
+      app.match.update(1.0f/120.0f, idle);
+    logLine("[audiotest] match phase before walking: %d (2 = playing)", (int)app.match.phase());
+    for(int i = 0; i < 360; ++i){                     // 3 s at 120 Hz
+      walk.yaw = 0.0f;
+      app.match.update(1.0f/120.0f, walk);
+      updateFootsteps(app, 1.0f/120.0f);
+    }
+    float walked = lp->move.pos.z - app.tw.spawn.z;
+    logLine("[audiotest] walked %.2f m in a match, %d footstep sound(s) fired -> %s", (double)walked,
+            app.stepsPlayed - stepsBefore, (app.stepsPlayed - stepsBefore) > 0 ? "FOOTSTEPS FIRING" : "NO FOOTSTEPS");
+    if((app.stepsPlayed - stepsBefore) <= 0) ++fails;
+  }
+  app.audio.stopLoops();
+  logLine("[audiotest] clips loaded %d, missing %d, silent %d, failures %d, frames mixed %ld",
+          app.audio.loadedCount(), missing, silent, fails, app.audio.framesMixed());
+  app.plat->stopAudio();
+  app.renderer.shutdown();
+  app.plat->shutdown();
+  return fails;
+}
+
 // Drives the main menu the way a person does: a cursor position and a left click pushed into the
 // platform's event queue, then the same selection and activation code the game uses.
 static int runMenuTest(App& app, AppConfig& cfg){
@@ -2017,6 +2111,12 @@ static int runInteractive(App& app, AppConfig& cfg){
   }
   if(!app.renderer.init()){ logLine("FATAL: renderer init failed"); return 4; }
   app.renderer.setViewport(app.plat ? cfg.width : 1280, cfg.height);
+  app.audio.init("assets/audio/wav");
+  {
+    bool dev = app.plat->startAudio(app.audio);
+    logLine("[audio] device %s, %d clip(s) loaded from %s", dev ? "open" : "NOT open",
+            app.audio.loadedCount(), app.audio.dir());
+  }
 
   buildMap(app.tw, cfg.mapIndex);
   app.worldMesh = app.renderer.createMesh(app.tw.verts);
@@ -2024,6 +2124,7 @@ static int runInteractive(App& app, AppConfig& cfg){
   app.lobbyMesh = app.renderer.createMesh(app.lobbyWorld.verts);
   buildMainMenu(app.menu);
   app.screen = cfg.skipMenu ? Screen::Match : Screen::MainMenu;
+  if(app.screen == Screen::MainMenu) app.audio.playAmbience(4);   // the menu loop
   app.plat->setMouseCapture(app.screen == Screen::Match);
   if(!app.player.cfg.loadFromFile(cfg.cfgPath)) app.player.cfg.saveToFile(cfg.cfgPath);  // write the defaults out once so every value is tunable from the file
   app.profile = loadProfile(app.profilePath);            // cosmetics and stats from last run
@@ -2043,6 +2144,7 @@ static int runInteractive(App& app, AppConfig& cfg){
   logLine("[app] match: %s, %d players", app.match.mode() ? app.match.mode()->name() : "?", (int)app.match.participants().size());
   logLine("[app] world: %d colliders, %d triangles", app.tw.world.count(), app.worldMesh.count/3);
   logLine("[app] GL %s | %s", app.renderer.glVersion(), app.renderer.glRenderer());
+  logLine("[audio] mixer: %d clip(s) loaded, %ld frames mixed at startup", app.audio.loadedCount(), app.audio.framesMixed());
 
   if(cfg.smokeSeconds > 0.0f){
     // Load with nothing but the flags the user would have: default mode, default bots,
@@ -2140,6 +2242,7 @@ static int runInteractive(App& app, AppConfig& cfg){
     logLine("[net] interactive %s on port %d", app.netMode == net::NetMode::Host ? "host" : "client", cfg.netPort);
   }
 
+  if(cfg.audioTest) return runAudioTest(app, cfg);
   if(cfg.menuTest) return runMenuTest(app, cfg);
   if(cfg.uiShot) return runUiShot(app, cfg);
 
@@ -2477,6 +2580,7 @@ static int runInteractive(App& app, AppConfig& cfg){
         app.match.update(FIXED_DT, in);
       accum -= FIXED_DT; steps++;
     }
+    updateFootsteps(app, (float)frameTime);
     if(app.matchStart < 0.0f) app.matchStart = (float)app.plat->now();
     if(cfg.forceEnd > 0.0f && app.match.phase() == RoundPhase::Playing &&
        ((float)app.plat->now() - app.matchStart) > cfg.forceEnd)
@@ -2585,6 +2689,7 @@ int runApp(int argc, char** argv){
     else if(!strcmp(argv[i],"--shirt") && i+1<argc) cfg.shirtOverride = atoi(argv[++i]);
     else if(!strcmp(argv[i],"--forceend") && i+1<argc) cfg.forceEnd = (float)atof(argv[++i]);
     else if(!strcmp(argv[i],"--menutest")) cfg.menuTest = true;
+    else if(!strcmp(argv[i],"--audiotest")) cfg.audioTest = true;
     else if(!strcmp(argv[i],"--bots") && i+1<argc) cfg.botCount = atoi(argv[++i]);
     else if(!strcmp(argv[i],"--smoke") && i+1<argc) cfg.smokeSeconds = (float)atof(argv[++i]);
     else if(!strcmp(argv[i],"--smoke-third")) cfg.smokeThird = true;

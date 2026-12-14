@@ -3,6 +3,8 @@
 
 namespace tag {
 
+class Audio;
+
 enum KeyId {
   KEY_W, KEY_A, KEY_S, KEY_D, KEY_SPACE, KEY_LSHIFT, KEY_LCTRL, KEY_LALT,
   KEY_E, KEY_F, KEY_M, KEY_P, KEY_ESC, KEY_TAB, KEY_V, KEY_1, KEY_2, KEY_3, KEY_4, KEY_B, KEY_N, KEY_F1, KEY_F2, KEY_F5, KEY_R, KEY_F12, KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_ENTER,
@@ -46,6 +48,10 @@ public:
   // Whether this platform build can push synthetic cursor events at all. The menu mouse test
   // refuses to report anything when it cannot, instead of failing or passing for the wrong reason.
   virtual bool canInjectMouse() const { return false; }
+  // Audio: the platform owns the device and pulls samples from the mixer. Returns false when no
+  // device could be opened; the reason is logged by the backend.
+  virtual bool startAudio(Audio& a){ (void)a; return false; }
+  virtual void stopAudio(){}
   // kind: 0 move, 1 button down, 2 button up. Used by the menu drag test.
   virtual void injectMouseButton(float x, float y, int kind){ (void)x; (void)y; (void)kind; }
 };

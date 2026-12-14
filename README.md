@@ -40,6 +40,11 @@ intended route - no teleports, no height cheats - and the result is in `REPORT.m
 | CAVERN NETWORK | spawn -> glow pool | PASS | 7.46 | 0.00 | 6 |
 | CAVERN NETWORK | spawn -> crawl tunnel | PASS | 5.63 | 0.00 | 20 |
 
+**Audio** is in as of v0.8.0, from real CC0 recordings only - no generated sound anywhere. Menu
+clicks, footsteps, one ambience bed per map and a menu loop. `assets/audio/LICENSES.md` credits
+every file with author, source URL and licence. Run `TAG-GAME.exe --audiotest` to open the audio
+device, play every sound once and print a line per sound.
+
 **Customize** is real as of v0.7.1: eight shirt colours, saved in `tag-profile.txt` next to the
 exe, worn on your own body and sent to the room so other players see it. Progression, stats,
 audio and the rest of the UI pass are still open in phase 8; profiling is phase 9; packaging and
