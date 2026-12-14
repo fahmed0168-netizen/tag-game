@@ -11,7 +11,7 @@ cosmetics, audio and networking come later.
 
 ## Download
 
-Grab `TAG-GAME-v0.4.0-win64.zip` from the [latest release](../../releases/latest),
+Grab `TAG-GAME-v0.4.1-win64.zip` from the [latest release](../../releases/latest),
 unzip it anywhere and run `TAG-GAME.exe`. No installer, no runtime, no .NET, no
 Visual C++ redistributable.
 
@@ -116,6 +116,19 @@ round duration, your placement, the tags you made and how many times you were ta
 Tagging is decided in one place (`TagManager::validate` / `commit`), so a network layer
 can sit behind the same authority later.
 
-Bots use the same movement controller as you. They chase when they are the tagger, flee and
-weave when they are not, and they can tag and be tagged. Up to 7 of them, deciding 15 times
-a second.
+A match starts with **four bots** and you can go up to seven with B (N removes one). They use
+the same movement controller as you: they chase when they are the tagger, run and weave when
+they are not, and they can tag and be tagged. They decide 15 times a second and stay around the
+middle of the arena so you can always find them.
+
+## Seeing other players
+
+- Every player is drawn with the same procedural character, in a different shirt colour, so a
+  full match of eight is readable.
+- The tagger wears hot red.
+- A floating pyramid over every other player is coloured by state: red for the tagger, amber for
+  tagged, light blue for frozen, grey for eliminated. Their name and state are printed above
+  them as well.
+- The game starts in third person (V switches) and your own character is never hidden: when a
+  wall pulls the camera in, it slides up to your shoulder and tilts down instead of dropping the
+  body.

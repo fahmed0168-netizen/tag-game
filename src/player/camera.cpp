@@ -109,6 +109,29 @@ void CameraController::update(float dt, const MovementController& player, const 
     if(allowed < boomActual) boomActual = allowed;                 // pull in at once
     else boomActual = damp(boomActual, allowed, 9.0f, dt);         // extend smoothly
     eye = pivot + dir * boomActual;
+
+    // ---- shoulder framing when the boom is short ----
+    // A wall pulls the camera into the player's back. Rather than hiding the body, slide the
+    // camera sideways and up to the shoulder, so the character stays in frame at the edge.
+    float want = (boomActual < shoulderTrigger) ? clampf(1.0f - boomActual / (shoulderTrigger > 0.05f ? shoulderTrigger : 0.05f), 0.0f, 1.0f) : 0.0f;
+    shoulderAmount = damp(shoulderAmount, want, 12.0f, dt);
+    if(shoulderAmount > 0.001f){
+      // Over-the-shoulder fallback. Sliding sideways alone leaves the character beside the lens,
+      // so the camera also rises above the shoulder and tilts down (see view()), which puts your
+      // own character in the lower part of the frame instead of hiding it.
+      Vec3 anchor = pivot + Vec3(0.0f, shoulderLift + 0.42f, 0.0f) + r * (shoulderKick * 0.45f) - f * 0.30f;
+      Vec3 sd = anchor - pivot;
+      float slen = sd.len();
+      if(slen > 1e-3f){
+        Vec3 sdir = sd / slen;
+        RayHit sh;
+        if(world.raycast(pivot, sdir, slen + 0.05f, sh)){
+          float allowedS = clampf(sh.t - boomPadding, 0.45f, slen);
+          anchor = pivot + sdir * allowedS;
+        }
+      }
+      eye = eye * (1.0f - shoulderAmount) + anchor * shoulderAmount;
+    }
     viewOrigin = player.eyePos();
   }
 
@@ -124,6 +147,12 @@ void CameraController::update(float dt, const MovementController& player, const 
 
 Mat4 CameraController::view() const {
   Vec3 f = forward();
+  // when the camera has risen to the shoulder, tilt the view down so your own character stays
+  // in frame below the centre instead of sitting under the lens
+  if(mode == CameraMode::ThirdPerson && shoulderAmount > 0.001f){
+    f.y -= 0.50f * shoulderAmount;
+    f = f.norm();
+  }
   return Mat4::lookAt(eye, eye + f, Vec3(0,1,0));
 }
 

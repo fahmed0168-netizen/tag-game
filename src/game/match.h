@@ -36,6 +36,8 @@ struct Participant {
   bool aiJump = false;
   bool aiSprint = false;
 
+  float speedScale = 1.0f;
+  bool aiFlee = false;     // AI speed trim: a fleeing runner is a little slower than a sprinting player
   bool active() const { return state != PlayerState::Spectating && state != PlayerState::Eliminated; }
   bool taggable() const { return state == PlayerState::NotTagged; }
 };

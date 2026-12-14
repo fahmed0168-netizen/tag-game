@@ -25,6 +25,10 @@ public:
   CameraMode mode = CameraMode::FirstPerson;
   float boomDistance = 3.6f, boomHeight = 1.55f, boomShoulder = 0.45f, boomPadding = 0.30f;
   float boomActual = 3.6f;     // current boom length after the wall pull-in
+  // When a wall pulls the boom in, the camera slides to the player's shoulder instead of
+  // ending up inside their back. That keeps your own body on screen in tight spaces.
+  float shoulderTrigger = 1.70f, shoulderKick = 0.90f, shoulderLift = 0.22f, bodyHideRadius = 0.40f;
+  float shoulderAmount = 0.0f;  // 0 = straight behind, 1 = fully at the shoulder
 
   void reset(Vec3 startEye, float startYaw);
   void addMouse(float dx, float dy);

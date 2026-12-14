@@ -208,8 +208,8 @@ std::string LastStandingMode::statusText(const std::vector<Participant>& ps) con
 // ---------------------------------------------------------------- RoundManager
 static const char* kBotNames[] = {"BOT ONE","BOT TWO","BOT THREE","BOT FOUR","BOT FIVE","BOT SIX","BOT SEVEN"};
 static const Vec3 kBotColors[] = {
-  {0.85f,0.42f,0.35f},{0.40f,0.78f,0.45f},{0.82f,0.72f,0.30f},
-  {0.62f,0.44f,0.82f},{0.30f,0.72f,0.80f},{0.85f,0.55f,0.75f},{0.60f,0.60f,0.62f}
+  {0.95f,0.55f,0.15f},{0.25f,0.75f,0.35f},{0.95f,0.85f,0.20f},
+  {0.65f,0.30f,0.80f},{0.15f,0.80f,0.85f},{0.95f,0.40f,0.65f},{0.88f,0.88f,0.90f}
 };
 
 void RoundManager::setup(const CollisionWorld& world, int modeIndex, int botCount, Vec3 spawn, float spawnYaw){
@@ -231,7 +231,7 @@ void RoundManager::buildParticipants(Vec3 spawn, float spawnYaw){
   players_.clear();
   Participant local;
   local.id = 0; local.isBot = false; local.isLocal = true;
-  local.name = "YOU"; local.shirt = Vec3(0.28f, 0.52f, 0.82f);
+  local.name = "YOU"; local.shirt = Vec3(0.18f, 0.42f, 0.90f);
   local.spawn = spawn; local.spawnYaw = spawnYaw;
   players_.push_back(local);
 
@@ -334,7 +334,14 @@ void RoundManager::updateBot(Participant& b, float dt){
       if(want && d < bestD){ bestD = d; best = o.id; }
     }
     b.aiTarget = best;
-    b.aiSprint = bestD > 5.0f;
+    // Sprinting whenever the target was far away is what scattered the bots to the edge of the
+    // course, out of sight. A hunter sprints to close a gap. A runner only runs when the tagger
+    // is actually near, and then a little slower than a sprinting player so a chase can close;
+    // the rest of the time it drifts around the middle of the arena where it can be seen.
+    bool near = bestD < 12.0f;
+    b.aiFlee = !hunter && best >= 0 && near;
+    b.aiSprint = hunter ? (bestD > 6.0f) : (near && best >= 0);
+    b.speedScale = hunter ? 1.0f : (near ? 0.88f : 0.72f);
     // jump when something blocks the way
     b.aiJump = false;
     Vec3 fwd(std::sin(b.aiYaw),0,std::cos(b.aiYaw));
@@ -350,13 +357,20 @@ void RoundManager::updateBot(Participant& b, float dt){
       Vec3 d = o.move.pos - b.move.pos;
       bool hunter = mode_->canTagFrom(b);
       if(hunter) desiredYaw = std::atan2(d.x, d.z);
-      else desiredYaw = std::atan2(-d.x, -d.z) + std::sin(clock_*1.7f + (float)b.id)*0.55f;   // weave while fleeing
+      else if(b.aiFlee) desiredYaw = std::atan2(-d.x, -d.z) + std::sin(clock_*1.7f + (float)b.id)*0.55f;   // weave while fleeing
+      else {
+        // drift around the middle of the course, in view, waiting to be chased
+        float a = clock_ * 0.25f + (float)b.id * 1.7f;
+        Vec3 goal(std::sin(a) * 7.0f, 0.0f, std::cos(a) * 7.0f);
+        Vec3 g = goal - b.move.pos;
+        desiredYaw = std::atan2(g.x, g.z);
+      }
       break;
     }
   }
   // keep bots inside the course
   float r = std::sqrt(b.move.pos.x*b.move.pos.x + b.move.pos.z*b.move.pos.z);
-  if(r > 30.0f) desiredYaw = std::atan2(-b.move.pos.x, -b.move.pos.z);
+  if(r > 18.0f) desiredYaw = std::atan2(-b.move.pos.x, -b.move.pos.z);   // stay in the arena, in view
   // turn toward it at a limited rate
   float delta = desiredYaw - b.aiYaw;
   while(delta > PI) delta -= 2.0f*PI;
@@ -464,7 +478,7 @@ void RoundManager::update(float dt, const InputState& localInput){
   for(auto& p : players_){
     if(!p.active()) continue;
     // the chaser gets a small speed edge: with identical speeds a runner can never be caught
-    float boost = mode_->canTagFrom(p) ? 1.12f : 1.0f;
+    float boost = (mode_->canTagFrom(p) ? 1.12f : 1.0f) * p.speedScale;
     p.move.cfg.maximumGroundSpeed = p.baseGroundSpeed * boost;
     p.move.cfg.maximumAirSpeed = p.baseAirSpeed * boost;
     InputState in;

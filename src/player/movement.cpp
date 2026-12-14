@@ -32,7 +32,8 @@ const char* moveStateName(MoveState s){
   X(vaultDuration) X(vaultArcHeight) X(vaultMinSpeed) \
   X(groundRiseRate) X(groundSteerRate) X(groundStopRate) X(groundOverspeedRate) \
   X(airRiseRate) X(airSteerRate) X(airStopRate) X(airOverspeedRate) X(wallCoyoteTime) \
-  X(boomDistance) X(boomHeight) X(boomShoulder) X(boomPadding) X(tuningPreset)
+  X(boomDistance) X(boomHeight) X(boomShoulder) X(boomPadding) X(tuningPreset) \
+  X(shoulderTrigger) X(shoulderKick) X(shoulderLift) X(bodyHideRadius)
 
 #define TAG_SETTINGS_BOOLS(X) X(handPropulsion) X(invertMouseX) X(invertMouseY) X(thirdPerson)
 

@@ -211,3 +211,74 @@ Ran the built Windows exe under wine with 5 bots in each of the four modes, scri
 - **Real Windows, real hardware, real mouse and keyboard** - same as before: wine under
   Xvfb with scripted input, not a GT 210 and not a human at a desk.
 - **800x600** still not screenshotted.
+
+
+# v0.4.1 - the "I can see no body" fix
+
+He played v0.4.0 with 8 players, the tag system running and himself getting tagged, and could
+see no other player at all. Three separate causes, all three fixed.
+
+## 1. The bots ran out of sight (the main one)
+
+The bot decision tick set `sprint = target further than 5 m`. A runner therefore sprinted
+flat out away from the tagger from the first second of the round, forever, until it hit the
+course boundary. Measured on a still player, 7 s after loading, default settings:
+
+| | before | after |
+|---|---|---|
+| bot 1 | 25.8 m away, behind | 10.8 m away |
+| bot 2 | 27.8 m away | 16.8 m away |
+| bot 3 | 34.5 m away, in view but a speck | 15.4 m away, in view |
+| bot 4 | 32.2 m away, in view but a speck | 14.5 m away, in view |
+| bots in view | 2 of 4 | 3 of 4 |
+| bots in view, 8-player match | 4 of 7 | 6 of 7 |
+
+Now a runner sprints only while the tagger is within 12 m, and then at 0.88x speed so a chase
+can actually close; otherwise it drifts around the middle of the arena at 0.72x, in sight. The
+arena bound dropped from 30 m to 18 m.
+
+## 2. The default camera was first person
+
+`thirdPerson` defaulted to off, so a new player saw hands and nothing else: no character at
+all, which reads exactly as "no models". The game now starts in third person. V still switches.
+
+## 3. The third person body was hidden outright
+
+The old rule skipped your own body whenever the boom was shorter than 1.15 m, which happens
+against any wall. Now the body is drawn unless the camera is genuinely inside it (within
+0.40 m of the chest), and a short boom slides the camera up to your shoulder and tilts the view
+down, so you see your arm, shoulder and hands instead of nothing. Measured in the worst case,
+standing with your back 0.55 m from a 3 m wall: boom 0.35 m, camera-to-chest 1.05 m, body
+drawn. In the open, boom 3.63 m, body fully in frame.
+
+## Also added, because "which one is the tagger" was unreadable at distance
+
+- Distinct shirt colours for all eight players.
+- The tagger wears hot red.
+- A floating pyramid over every other player, coloured by state: red tagger, amber tagged,
+  light blue frozen, grey eliminated. Four triangles each, no text, no billboards to compute.
+- Name and state printed over every other player, projected from the camera basis, with
+  overlap suppression so a cluster stays readable.
+- Eliminated players keep a grey body instead of vanishing.
+- The HUD now shows the bot count and the keys: `BOTS 4  B +BOT  N -BOT  R RESTART`.
+
+## How this was checked
+
+A `--smoke` harness loads the game exactly as a player would, with no flags, steps it, logs what
+the camera can actually see and writes a frame:
+
+- Default load: third person, 5 players (4 bots), 5 bodies drawn, 3 bots in view, own body
+  visible.
+- 8-player match: 8 bodies drawn, 6 bots in view.
+- Back to the wall: boom 0.35 m, body still drawn.
+- Per mode, 8 players: 8 bodies drawn in every mode; 7 bots in view in classic tag and last
+  standing, 4 to 6 in infection and freeze tag.
+- First person chase: 4 bots in frame at 10.50 m/s while running one down.
+
+Self-test: **84 passed, 0 failed** (unchanged; the movement and camera checks still pass).
+
+## Still not verified
+
+- No human has played this build either. The numbers above are from scripted input under wine.
+- Not run on real Windows or the GT 210.
+- The marker and label passes are cheap but their cost on a GT 210 is unmeasured.
