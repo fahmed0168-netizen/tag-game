@@ -568,6 +568,10 @@ with the number of failed routes.
   highlight followed the cursor every time, and four clicks passed (Settings opens, Back returns
   to the main menu, Customize opens, Back returns). `screenshots/menu-hover.png` is the highlight
   sitting on QUICK MATCH with the cursor at that row.
+- **--menutest is honest about where it can run (v0.7.4).** The mouse injection hook exists on the
+  SDL build only; the Win32 build cannot push synthetic cursor events, so on Windows `--menutest`
+  now prints that it cannot run there and exits 7 instead of reporting failures that are really a
+  missing test hook. It reported 12 failures under Wine before this fix.
 - **A slider drag is not covered.** The settings panel has click-to-step rows, not drag handles,
   so there is nothing to drag yet. That is a gap against his "sliders" preference and it is
   listed as such.

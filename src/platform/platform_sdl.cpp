@@ -90,6 +90,7 @@ public:
   void setMouseCapture(bool on) override { SDL_SetRelativeMouseMode(on ? SDL_TRUE : SDL_FALSE); SDL_ShowCursor(on ? SDL_DISABLE : SDL_ENABLE); }
   const char* name() const override { return "sdl2"; }
   void injectMouse(float x, float y, bool click) override;
+  bool canInjectMouse() const override { return true; }
 
 private:
   static int mapKey(SDL_Scancode sc){

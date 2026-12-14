@@ -1617,6 +1617,12 @@ static void renderLobbyScreen(App& app){
 // Drives the main menu the way a person does: a cursor position and a left click pushed into the
 // platform's event queue, then the same selection and activation code the game uses.
 static int runMenuTest(App& app, AppConfig& cfg){
+  if(!app.plat->canInjectMouse()){
+    logLine("[menutest] this platform build cannot inject mouse events, so the menu mouse test "
+            "cannot run here (it is available on the SDL build). Nothing was tested.");
+    app.renderer.shutdown(); app.plat->shutdown();
+    return 7;
+  }
   buildMainMenu(app.menu);
   app.uiPanel = 0;
   app.screen = Screen::MainMenu;

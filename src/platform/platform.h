@@ -42,6 +42,9 @@ public:
   // Test hook: push a real cursor move / left click into the platform event queue, so the menu is
   // driven through the same path a person's mouse takes.
   virtual void injectMouse(float x, float y, bool click){ (void)x; (void)y; (void)click; }
+  // Whether this platform build can push synthetic cursor events at all. The menu mouse test
+  // refuses to report anything when it cannot, instead of failing or passing for the wrong reason.
+  virtual bool canInjectMouse() const { return false; }
 };
 
 Platform* createPlatform();
