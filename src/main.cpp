@@ -13,6 +13,7 @@
 #include "net/net.h"
 #include "net/discovery.h"
 #include "game/lobby.h"
+#include "game/maps.h"
 #include "ui/menu.h"
 #include "game/render_helpers.h"
 #include "tests/selftest.h"
@@ -35,6 +36,7 @@ struct AppConfig {
   const char* shotDir = nullptr;
   const char* logPath = "tag-game-log.txt";
   const char* cfgPath = "movement.cfg";
+  int mapIndex = 0;             // 0..3, one of the four maps from the design document
   int modeIndex = 0;
   int botCount = 4;              // a match is never empty: four bots by default
   float smokeSeconds = 0.0f;     // headless "load with no flags" check: step, log, shoot, quit
@@ -54,6 +56,7 @@ struct AppConfig {
   bool lobbyTest = false;
   bool discover = false;
   const char* joinCode = nullptr;
+  bool reach = false;           // walk every route of every map with the real controller
   bool uiShot = false;          // render the menu and the lobby headlessly and quit
   bool skipMenu = false;         // --match: straight into a match, the way the earlier builds started
   const char* roomName = "MY ROOM";
@@ -1412,8 +1415,19 @@ static void lobbyMirrorFromSnapshot(App& app, float dt){
 }
 
 // The host starts the match from the roster it already has, keeping each player's id.
+// Loads a map into the match world and rebuilds its static mesh. Called before every match
+// setup so the map the room shows is the map that is actually played.
+static void loadMapWorld(App& app, int index){
+  buildMap(app.tw, index);
+  app.worldMesh = app.renderer.createMesh(app.tw.verts);
+  app.player.spawn(app.tw.spawn);
+  app.cam.reset(app.player.eyePos(), app.tw.spawnYaw);
+  logLine("[map] %s: %d colliders, %d triangles", mapDef(index).name, app.tw.world.count(), app.worldMesh.count/3);
+}
+
 static void startMatchFromLobby(App& app, AppConfig& cfg){
   int mode = app.lobby.modeIndex;
+  loadMapWorld(app, app.lobby.mapIndex);
   app.match.setup(app.tw.world, mode, cfg.netBots, app.tw.spawn, app.tw.spawnYaw);
   for(const auto& lp : app.lobby.players){
     if(lp.isBot || lp.isHost) continue;
@@ -1430,7 +1444,7 @@ static void startMatchFromLobby(App& app, AppConfig& cfg){
 }
 
 static void startClientMatch(App& app, int mode, int map){
-  (void)map;
+  loadMapWorld(app, map);
   app.match.resetMirror();
   app.match.setDisplayMode(mode);
   app.screen = Screen::Match;
@@ -1752,7 +1766,7 @@ static int runInteractive(App& app, AppConfig& cfg){
   if(!app.renderer.init()){ logLine("FATAL: renderer init failed"); return 4; }
   app.renderer.setViewport(app.plat ? cfg.width : 1280, cfg.height);
 
-  buildTestWorld(app.tw);
+  buildMap(app.tw, cfg.mapIndex);
   app.worldMesh = app.renderer.createMesh(app.tw.verts);
   buildLobbyWorld(app.lobbyWorld);
   app.lobbyMesh = app.renderer.createMesh(app.lobbyWorld.verts);
@@ -2271,6 +2285,8 @@ int runApp(int argc, char** argv){
     else if(!strcmp(argv[i],"--cfg") && i+1<argc) cfg.cfgPath = argv[++i];
     else if(!strcmp(argv[i],"--seconds") && i+1<argc) cfg.duration = (float)atof(argv[++i]);
     else if(!strcmp(argv[i],"--mode") && i+1<argc) cfg.modeIndex = atoi(argv[++i]);
+    else if(!strcmp(argv[i],"--map") && i+1<argc) cfg.mapIndex = atoi(argv[++i]);
+    else if(!strcmp(argv[i],"--reach")) cfg.reach = true;
     else if(!strcmp(argv[i],"--bots") && i+1<argc) cfg.botCount = atoi(argv[++i]);
     else if(!strcmp(argv[i],"--smoke") && i+1<argc) cfg.smokeSeconds = (float)atof(argv[++i]);
     else if(!strcmp(argv[i],"--smoke-third")) cfg.smokeThird = true;
@@ -2292,6 +2308,12 @@ int runApp(int argc, char** argv){
   }
   logInit(cfg.logPath);
   logLine("TAG GAME build %s %s", __DATE__, __TIME__);
+  if(cfg.reach){
+    int fails = runReachabilityTests(true);
+    logLine("REACH RESULT: %d failed routes", fails);
+    logShutdown();
+    return fails;
+  }
   if(cfg.selftest){
     int fails = runSelfTests(nullptr);
     logLine("SELFTEST RESULT: %d failed checks", fails);

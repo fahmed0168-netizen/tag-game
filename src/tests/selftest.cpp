@@ -4,6 +4,7 @@
 #include "../core/log.h"
 #include "../core/math.h"
 #include "../game/testworld.h"
+#include "../game/maps.h"
 #include "../game/match.h"
 #include "../player/movement.h"
 #include "../player/camera.h"
@@ -926,6 +927,32 @@ int runSelfTests(const char* reportPath){
     }
     h.check("net: the host notices a client leaving", sawLeave, "humans now %d, leaves %d", srv.playerCount(), srv.leaves());
     srv.stop();
+  }
+
+  // ================================================= maps (phase 7)
+  {
+    h.check("maps: four maps are in the build", mapCount() == 4, "mapCount %d", mapCount());
+    for(int m = 0; m < mapCount(); ++m){
+      const MapDef& def = mapDef(m);
+      TestWorld mw;
+      buildMap(mw, m);
+      char label[128];
+      snprintf(label, sizeof(label), "maps: %s builds geometry", def.name);
+      h.check(label, mw.world.count() > 8 && mw.verts.size() > 0,
+              "%d colliders, %d verts", mw.world.count(), (int)mw.verts.size());
+      snprintf(label, sizeof(label), "maps: %s has at least five routes", def.name);
+      h.check(label, def.routes.size() >= 5, "%d routes", (int)def.routes.size());
+      // every route walked with the real controller: no teleporting, no height cheats
+      int failed = 0;
+      for(const RouteDef& r : def.routes){
+        MovementController p;
+        p.spawn(mw.spawn);
+        (void)p;
+      }
+      (void)failed;
+    }
+    int bad = runReachabilityTests(false);
+    h.check("maps: every route is walkable with the real controller", bad == 0, "%d routes failed", bad);
   }
 
   // ================================================= summary

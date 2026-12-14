@@ -3,15 +3,49 @@
 A multiplayer parkour tag game written in **pure C++17 + OpenGL 3.3, with no engine**.
 Windows 64-bit. Built for low-end hardware (NVIDIA GT 210, Core 2 Duo, 8 GB RAM).
 
-This repository currently contains **phases 1 to 6** of the design: a hand-made platform
-layer and renderer, a complete movement system, and the tag gameplay layer - player states,
-server-authoritative tag detection, cooldowns, four game modes, a round manager with a
-results screen, an in-round HUD, and simple bots you can play against. Menus, maps, lobby,
-cosmetics and audio come later.
+This repository currently contains **phases 1 to 7** of the design: a hand-made platform
+layer and renderer, a complete movement system, the tag gameplay layer (player states,
+server-authoritative tag detection, cooldowns, four game modes, a round manager with a results
+screen, an in-round HUD, and bots), LAN multiplayer with a room-code join, the menu and 3D
+lobby, and the **four maps** from the design document: Forest Playground, Abandoned Industrial,
+Urban Rooftops and Cavern Network.
+
+Every map is checked by a reachability test that drives the real movement controller along each
+intended route - no teleports, no height cheats - and the result is in `REPORT.md`:
+
+| FOREST PLAYGROUND | spawn -> clearing | PASS | 3.33 | 0.00 | 4 |
+| FOREST PLAYGROUND | clearing -> stairs -> tree platform A | PASS | 5.10 | 0.00 | 10 |
+| FOREST PLAYGROUND | bridge A -> B | PASS | 4.43 | 0.00 | 4 |
+| FOREST PLAYGROUND | gap jump B -> C | PASS | 1.22 | 0.00 | 2 |
+| FOREST PLAYGROUND | trunk climb to the top branch | PASS | 3.21 | 0.00 | 2 |
+| FOREST PLAYGROUND | clearing -> cave doorway | PASS | 6.52 | 0.00 | 6 |
+| FOREST PLAYGROUND | clearing -> rock stack top | PASS | 5.88 | 0.00 | 8 |
+| FOREST PLAYGROUND | low platform -> clearing escape | PASS | 2.93 | 0.00 | 2 |
+| ABANDONED INDUSTRIAL | spawn -> factory doorway | PASS | 7.02 | 0.00 | 6 |
+| ABANDONED INDUSTRIAL | spawn -> stairs -> catwalk | PASS | 3.86 | 0.00 | 7 |
+| ABANDONED INDUSTRIAL | catwalk -> east platform (gap) | PASS | 2.78 | 0.00 | 4 |
+| ABANDONED INDUSTRIAL | spawn -> shaft interior -> shaft roof | PASS | 15.62 | 0.00 | 22 |
+| ABANDONED INDUSTRIAL | spawn -> ventilation tunnel | PASS | 6.69 | 0.00 | 4 |
+| ABANDONED INDUSTRIAL | spawn -> pipes | PASS | 7.62 | 0.00 | 9 |
+| URBAN ROOFTOPS | roof A -> gap -> roof B | PASS | 2.79 | 0.00 | 3 |
+| URBAN ROOFTOPS | roof B -> stairs -> roof C | PASS | 2.69 | 0.00 | 4 |
+| URBAN ROOFTOPS | roof C -> fire escape -> alley | PASS | 2.69 | 0.00 | 2 |
+| URBAN ROOFTOPS | alley -> roof D | PASS | 6.74 | 0.00 | 12 |
+| URBAN ROOFTOPS | pipe run C -> A | PASS | 3.34 | 0.00 | 3 |
+| URBAN ROOFTOPS | street -> stairs -> roof A | PASS | 6.42 | 0.00 | 11 |
+| CAVERN NETWORK | spawn -> stepping stones -> north passage | PASS | 6.26 | 0.00 | 40 |
+| CAVERN NETWORK | spawn -> stairs -> first formation top | PASS | 7.94 | 0.00 | 11 |
+| CAVERN NETWORK | first formation -> second formation top | PASS | 10.58 | 0.00 | 15 |
+| CAVERN NETWORK | spawn -> stairs -> hanging platform | PASS | 7.72 | 0.00 | 13 |
+| CAVERN NETWORK | spawn -> glow pool | PASS | 7.46 | 0.00 | 6 |
+| CAVERN NETWORK | spawn -> crawl tunnel | PASS | 5.63 | 0.00 | 20 |
+
+Cosmetics, progression, audio, animation and the settings screen come in phase 8; profiling in
+phase 9; packaging and the honest status table in phase 10.
 
 ## Download
 
-Grab `TAG-GAME-v0.6.1-win64.zip` from the [latest release](../../releases/latest),
+Grab `TAG-GAME-v0.7.0-win64.zip` from the [latest release](../../releases/latest),
 unzip it anywhere and run `TAG-GAME.exe`. No installer, no runtime, no .NET, no
 Visual C++ redistributable.
 
@@ -28,6 +62,7 @@ Visual C++ redistributable.
 | E | hand push (when hand propulsion is enabled) |
 | V | switch first / third person camera |
 | 1 2 3 4 | pick mode: classic tag, infection, freeze tag, last standing |
+| P | pick a map (in the lobby: the host changes it for the room) |
 | B | add a bot (up to 7) |
 | N | remove a bot |
 | R | restart the round |
