@@ -14,6 +14,14 @@ enum class Sfx : int {
   UiOff,
   UiComplete,
   Footstep,
+  Jump,
+  Land,
+  Tag,
+  Tagged,
+  Frozen,
+  Countdown,
+  RoundStart,
+  RoundEnd,
   Count
 };
 

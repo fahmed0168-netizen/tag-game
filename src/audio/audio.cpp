@@ -89,7 +89,15 @@ bool Audio::init(const char* dir){
     "ui-on.wav",         // confirm / on
     "ui-off.wav",        // back / off
     "ui-complete.wav",   // completion
-    "footsteps-grass.wav"
+    "footsteps-grass.wav",
+    "sfx-jump.wav",
+    "sfx-land.wav",
+    "sfx-tag.wav",
+    "sfx-tagged.wav",
+    "sfx-frozen.wav",
+    "sfx-countdown.wav",
+    "sfx-round-start.wav",
+    "sfx-round-end.wav"
   };
   clips_.assign((size_t)Sfx::Count, SoundClip());
   int loaded = 0;
@@ -104,7 +112,7 @@ bool Audio::init(const char* dir){
       logLine("[audio] MISSING %s (no sound for this event; nothing is synthesised)", names[i]);
     }
   }
-  const char* amb[5] = { "amb-forest.wav", "amb-industrial.wav", "amb-rooftops-trimmed.wav",
+  const char* amb[5] = { "amb-forest.wav", "amb-industrial-faded.wav", "amb-rooftops-trimmed.wav",
                          "amb-cavern.wav", "menu-loop-trimmed.wav" };
   ambience_.assign(5, SoundClip());
   for(int i = 0; i < 5; ++i){

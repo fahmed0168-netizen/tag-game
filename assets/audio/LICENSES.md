@@ -15,6 +15,7 @@ where it came from, and the licence that was read on that page before the downlo
 | amb-industrial.ogg | "Factory ambiance", OpenGameArt | https://opengameart.org/content/factory-ambiance | CC0 1.0 |
 | amb-rooftops.ogg | "Busy but Calm Street", OpenGameArt | https://opengameart.org/content/busy-but-calm-street | CC0 1.0 |
 | menu-loop.ogg | "Simple menu/background music loop", OpenGameArt | https://opengameart.org/content/simple-menubackground-music-loop | CC0 1.0 |
+| sfx-jump.ogg, sfx-land.ogg, sfx-tag.ogg, sfx-tagged.ogg, sfx-frozen.ogg, sfx-countdown.ogg, sfx-round-start.ogg, sfx-round-end.ogg | "25 sounds from Avalanche minigame", OpenGameArt (Character/jump, Character/step_solid, Character/hit0, Character/hit1, Misc/spell0, Menu/menu_change, Misc/jingle, Menu/menu_select) | https://opengameart.org/content/25-sounds-from-avalanche-minigame | CC0 1.0 |
 | amb-forest.mp3 | "Forest Ambience", OpenGameArt | https://opengameart.org/content/forest-ambience | CC0 1.0 |
 
 ## Notes
@@ -37,7 +38,7 @@ peak at the end):
 |---|---|---|---|---|
 | amb-forest | 44.74 s | 0.018 of peak | 0 ms | loops as it is, smallest bed of the four |
 | amb-cavern | 94.31 s | 0.003 of peak | 0 ms | loops as it is |
-| amb-industrial | 123.00 s | 0.029 of peak | 0 ms | small click risk, needs a short crossfade before it is used as a bed |
+| amb-industrial | 123.00 s | 0.029 of peak | 0 ms | 20 ms crossfade applied -> `wav/amb-industrial-faded.wav`, seam step 0.0234 of peak |
 | amb-rooftops | 119.30 s | 0.000 but 3.94 s of silence at the end and 59 ms at the start | 3944 ms | trimmed to `wav/amb-rooftops-trimmed.wav`, 115.30 s, seam step now 0.021 |
 | menu-loop | 119.78 s | 0.000 but 1.51 s of silence at the end | 1506 ms | trimmed to `wav/menu-loop-trimmed.wav`, 118.28 s, seam step now 0.022 |
 

@@ -62,6 +62,7 @@ struct AppConfig {
   float forceEnd = 0.0f;        // --forceend N: end the round after N seconds, for the stats test
   bool menuTest = false;        // --menutest: drive the menu with synthetic mouse events
   bool audioTest = false;       // --audiotest: open the device, play every sound once, report
+  int  benchFrames = 0;         // --bench N: measure frame time, draw calls and physics cost
   bool uiShot = false;          // render the menu and the lobby headlessly and quit
   bool skipMenu = false;         // --match: straight into a match, the way the earlier builds started
   const char* roomName = "MY ROOM";
@@ -1224,6 +1225,9 @@ static int runNetTest(App& app, AppConfig& cfg){
       }
       if(app.match.phase() != app.lastPhase){
         app.lastPhase = app.match.phase();
+        if(app.match.phase() == RoundPhase::Playing) app.audio.play(Sfx::RoundStart, 0.7f);
+        if(app.match.phase() == RoundPhase::Results) app.audio.play(Sfx::RoundEnd, 0.7f);
+        if(app.match.phase() == RoundPhase::Countdown) app.audio.play(Sfx::Countdown, 0.6f);
         logLine("[nettest] host: phase -> %s", app.match.phase()==RoundPhase::Countdown?"countdown":(app.match.phase()==RoundPhase::Playing?"playing":"results"));
         if(app.match.phase() == RoundPhase::Results) app.server.broadcastRound(app.match.results(), app.match.phase());
       }
@@ -1646,6 +1650,67 @@ static void renderLobbyScreen(App& app){
 }
 
 // Render the menu and the lobby headlessly, so the UI can be looked at without a desk.
+// Phase 9: measure what can be measured on this machine, and say what that machine is.
+static void updateFootsteps(App& app, float frameTime);
+
+static int runBench(App& app, AppConfig& cfg){
+  const int frames = cfg.benchFrames;
+  app.screen = Screen::Match;
+  app.match.setup(app.tw.world, 0, 6, app.tw.spawn, app.tw.spawnYaw);
+  InputState idle;
+  for(int i = 0; i < 1200 && app.match.phase() != RoundPhase::Playing; ++i) app.match.update(1.0f/120.0f, idle);
+
+  std::vector<float> frameMs;
+  frameMs.reserve((size_t)frames);
+  double physMs = 0.0, renderMs = 0.0;
+  long drawTotal = 0;
+  InputState in; in.forward = 1.0f; in.sprint = true; in.yaw = 0.0f;
+  std::vector<SceneVertex> arms;
+  for(int i = 0; i < frames; ++i){
+    double t0 = app.plat->now();
+    for(int s = 0; s < 2; ++s){ app.match.update(1.0f/120.0f, in); updateFootsteps(app, 1.0f/120.0f); }
+    double t1 = app.plat->now();
+    app.renderer.resetDrawCalls();
+    renderFrame(app, arms);
+    app.plat->swap();
+    double t2 = app.plat->now();
+    physMs += (t1 - t0) * 1000.0;
+    renderMs += (t2 - t1) * 1000.0;
+    drawTotal += app.renderer.drawCalls();
+    frameMs.push_back((float)((t2 - t0) * 1000.0));
+  }
+  std::sort(frameMs.begin(), frameMs.end());
+  float avg = 0.0f;
+  for(float v : frameMs) avg += v;
+  avg /= (float)frameMs.size();
+  float p50 = frameMs[frameMs.size()/2];
+  float p95 = frameMs[(size_t)((float)frameMs.size()*0.95f) < frameMs.size() ? (size_t)((float)frameMs.size()*0.95f) : frameMs.size()-1];
+  float mx = frameMs.back();
+
+  long rssKb = -1;
+#if !defined(_WIN32)
+  {
+    FILE* f = fopen("/proc/self/statm", "r");
+    long pages = 0, resident = 0;
+    if(f){ if(fscanf(f, "%ld %ld", &pages, &resident) == 2) rssKb = resident * 4; fclose(f); }
+  }
+#endif
+  logLine("[bench] machine: %s | %s", app.renderer.glVersion(), app.renderer.glRenderer());
+  logLine("[bench] %d frames of a real match, 2 physics steps per frame at 120 Hz", frames);
+  logLine("[bench] frame time: avg %.2f ms (%.1f fps), p50 %.2f ms, p95 %.2f ms, max %.2f ms",
+          (double)avg, avg > 0.0f ? 1000.0/(double)avg : 0.0, (double)p50, (double)p95, (double)mx);
+  logLine("[bench] physics: %.3f ms per frame (%.3f ms per 120 Hz step, 7 players + 6 bots)",
+          physMs/(double)frames, physMs/(double)frames/2.0);
+  logLine("[bench] render: %.3f ms per frame, %.1f draw calls per frame",
+          renderMs/(double)frames, (double)drawTotal/(double)frames);
+  logLine("[bench] memory: %ld KB resident", rssKb);
+  logLine("[bench] network: 0 bytes (offline match). A two-process session reports its own bytes: see the nettest lines in the log.");
+  logLine("[bench] NOT measured here: frame time on a GT 210, on real Windows, or with a real GPU driver. This is llvmpipe software rendering.");
+  app.renderer.shutdown();
+  app.plat->shutdown();
+  return 0;
+}
+
 // Opens the device, plays every sound this build actually has once, mixes it through the real
 // mixer and reports what came out. This is the flag he can run on Windows in one command.
 // One footstep every 1.7 m of ground the local player actually covers. Kept in one place so the
@@ -1653,6 +1718,14 @@ static void renderLobbyScreen(App& app){
 static void updateFootsteps(App& app, float frameTime){
   Participant* lp = app.match.local();
   if(!lp) return;
+  // jump and land come straight off the movement telemetry, so they are the real events
+  static int lastJumps = 0, lastLandings = 0;
+  if(lp->move.tel.jumps > lastJumps){ lastJumps = lp->move.tel.jumps; app.audio.play(Sfx::Jump, 0.55f); }
+  if(lp->move.tel.landings > lastLandings){ lastLandings = lp->move.tel.landings; app.audio.play(Sfx::Land, 0.5f); }
+  static bool wasFrozen = false;
+  bool frozenNow = (lp->state == PlayerState::Frozen);
+  if(frozenNow && !wasFrozen) app.audio.play(Sfx::Frozen, 0.7f);
+  wasFrozen = frozenNow;
   if(!lp->move.grounded || lp->move.tel.speedH <= 0.6f) return;
   app.stepDist += lp->move.tel.speedH * frameTime;
   if(app.stepDist > 1.70f){
@@ -1687,6 +1760,14 @@ static int runAudioTest(App& app, AppConfig& cfg){
   probe("back", Sfx::UiOff);
   probe("complete", Sfx::UiComplete);
   probe("footstep", Sfx::Footstep);
+  probe("jump", Sfx::Jump);
+  probe("land", Sfx::Land);
+  probe("tag", Sfx::Tag);
+  probe("tagged", Sfx::Tagged);
+  probe("frozen", Sfx::Frozen);
+  probe("countdown", Sfx::Countdown);
+  probe("roundstart", Sfx::RoundStart);
+  probe("roundend", Sfx::RoundEnd);
   const char* bedNames[5] = { "forest bed", "industrial bed", "rooftops bed", "cavern bed", "menu loop" };
   for(int i = 0; i < 5; ++i){
     const SoundClip* c = app.audio.ambience(i);
@@ -2242,6 +2323,7 @@ static int runInteractive(App& app, AppConfig& cfg){
     logLine("[net] interactive %s on port %d", app.netMode == net::NetMode::Host ? "host" : "client", cfg.netPort);
   }
 
+  if(cfg.benchFrames > 0) return runBench(app, cfg);
   if(cfg.audioTest) return runAudioTest(app, cfg);
   if(cfg.menuTest) return runMenuTest(app, cfg);
   if(cfg.uiShot) return runUiShot(app, cfg);
@@ -2605,10 +2687,15 @@ static int runInteractive(App& app, AppConfig& cfg){
       app.server.poll(app.match, (float)netNow);
       if(app.match.tagCount() != app.lastTagCount){
         app.lastTagCount = app.match.tagCount();
+        app.audio.play(Sfx::Tag, 0.8f);
+        if(app.match.lastTagTo() == app.myId || app.match.lastTagTo() == 0) app.audio.play(Sfx::Tagged, 0.8f);
         app.server.broadcastTag(app.match.lastTagFrom(), app.match.lastTagTo(), app.match.lastTagDistance());
       }
       if(app.match.phase() != app.lastPhase){
         app.lastPhase = app.match.phase();
+        if(app.match.phase() == RoundPhase::Playing) app.audio.play(Sfx::RoundStart, 0.7f);
+        if(app.match.phase() == RoundPhase::Results) app.audio.play(Sfx::RoundEnd, 0.7f);
+        if(app.match.phase() == RoundPhase::Countdown) app.audio.play(Sfx::Countdown, 0.6f);
         if(app.match.phase() == RoundPhase::Results) app.server.broadcastRound(app.match.results(), app.match.phase());
       }
       if(netNow >= app.nextSnapshotAt){
@@ -2690,6 +2777,7 @@ int runApp(int argc, char** argv){
     else if(!strcmp(argv[i],"--forceend") && i+1<argc) cfg.forceEnd = (float)atof(argv[++i]);
     else if(!strcmp(argv[i],"--menutest")) cfg.menuTest = true;
     else if(!strcmp(argv[i],"--audiotest")) cfg.audioTest = true;
+    else if(!strcmp(argv[i],"--bench") && i+1<argc) cfg.benchFrames = atoi(argv[++i]);
     else if(!strcmp(argv[i],"--bots") && i+1<argc) cfg.botCount = atoi(argv[++i]);
     else if(!strcmp(argv[i],"--smoke") && i+1<argc) cfg.smokeSeconds = (float)atof(argv[++i]);
     else if(!strcmp(argv[i],"--smoke-third")) cfg.smokeThird = true;

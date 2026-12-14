@@ -620,9 +620,12 @@ same numbers, including `walked 29.04 m ... 16 footstep sound(s) fired`.
   mixer produces non-silent, correctly-looped sample data and that the call sites fire.
 - **Windows audible output is unverified.** The waveOut path is compiled and its open failure is
   logged with a real return code, but it has never produced sound anywhere.
-- **These sounds do not exist yet, and are named rather than substituted:** jump, land, tag,
-  tagged, frozen, countdown, round start, round end. No recording was sourced for them, so those
-  events are silent.
+- **The eight gameplay sounds are in as of v0.8.1**, cut from the CC0 "25 sounds from Avalanche
+  minigame" pack: jump, land, tag, tagged, frozen, countdown, round start, round end. All 18 clips
+  load and mix non-silent, on both builds. `sfx-frozen` is that pack's "spell0" recording used as
+  the freeze sound, and it is named that way rather than passed off as a bespoke freeze sound.
+- **amb-industrial now has a 20 ms crossfade at the loop seam**: 0.029 of peak before, 0.0234
+  after. Better, still not seamless, and it is the one bed that may still tick.
 - **Loop seams are measured, not fixed by ear.** Two files had trailing silence and were trimmed
   (`amb-rooftops-trimmed.wav` 115.30 s, `menu-loop-trimmed.wav` 118.28 s); `amb-industrial` still
   has a 0.029-of-peak seam step and would benefit from a short crossfade before it is used as a bed.
