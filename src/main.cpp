@@ -61,6 +61,8 @@ struct AppConfig {
   int  shirtOverride = -1;      // --shirt N: set and save the cosmetic, exactly as the menu does
   float forceEnd = 0.0f;        // --forceend N: end the round after N seconds, for the stats test
   bool menuTest = false;        // --menutest: drive the menu with synthetic mouse events
+  bool uiProbe = false;         // --uiprobe X Y: print the logical cursor position and the row it hits
+  int  uiProbeX = 0, uiProbeY = 0;
   bool audioTest = false;       // --audiotest: open the device, play every sound once, report
   int  benchFrames = 0;         // --bench N: measure frame time, draw calls and physics cost
   bool uiShot = false;          // render the menu and the lobby headlessly and quit
@@ -73,6 +75,7 @@ static const char* kShirtNames[8] = { "BLUE", "RED", "GREEN", "YELLOW", "PURPLE"
 // The player's own profile. It exists so a choice made in the menu survives a restart.
 struct Profile {
   int shirt = 0, matches = 0, wins = 0, tags = 0;
+  int fullscreen = 0;
 };
 static Profile loadProfile(const char* path){
   Profile p;
@@ -85,6 +88,7 @@ static Profile loadProfile(const char* path){
     else if(sscanf(line, "matches=%d", &v) == 1 && v >= 0) p.matches = v;
     else if(sscanf(line, "wins=%d", &v) == 1 && v >= 0) p.wins = v;
     else if(sscanf(line, "tags=%d", &v) == 1 && v >= 0) p.tags = v;
+    else if(sscanf(line, "fullscreen=%d", &v) == 1) p.fullscreen = v ? 1 : 0;
   }
   fclose(f);
   return p;
@@ -92,7 +96,8 @@ static Profile loadProfile(const char* path){
 static void saveProfile(const char* path, const Profile& p){
   FILE* f = fopen(path, "w");
   if(!f) return;
-  fprintf(f, "shirt=%d\nmatches=%d\nwins=%d\ntags=%d\n", p.shirt, p.matches, p.wins, p.tags);
+  fprintf(f, "shirt=%d\nmatches=%d\nwins=%d\ntags=%d\nfullscreen=%d\n",
+          p.shirt, p.matches, p.wins, p.tags, p.fullscreen);
   fclose(f);
 }
 
@@ -515,7 +520,7 @@ enum MenuAction {
   ACT_SET_THIRD = 20, ACT_SET_INVX = 21, ACT_SET_INVY = 22, ACT_SET_SENS_UP = 23, ACT_SET_SENS_DOWN = 24,
   ACT_SET_MAXP_UP = 25, ACT_SET_MAXP_DOWN = 26,
   ACT_SHIRT_BASE = 40,         // 40..47: the eight cosmetic shirt colours
-  ACT_STATS = 50, ACT_SET_BOOM = 51, ACT_SET_APPLY = 52
+  ACT_STATS = 50, ACT_SET_BOOM = 51, ACT_SET_APPLY = 52, ACT_SET_FULLSCREEN = 53
 };
 
 static void buildCustomizeMenu(Menu& m, int shirtIndex){
@@ -563,7 +568,7 @@ static void buildMainMenu(Menu& m){
   if(m.selected >= (int)m.items.size()) m.selected = 0;
 }
 
-static void buildSettingsMenu(Menu& m, MovementSettings& cfg, int maxPlayers){
+static void buildSettingsMenu(Menu& m, MovementSettings& cfg, int maxPlayers, bool fullscreen){
   m.title = "SETTINGS";
   m.subtitle = "written to movement.cfg as you change them";
   m.items.clear();
@@ -583,6 +588,7 @@ static void buildSettingsMenu(Menu& m, MovementSettings& cfg, int maxPlayers){
   }
   snprintf(buf, sizeof(buf), "MAX PLAYERS: %d", maxPlayers);
   m.items.push_back({buf, "10 by default, the design document's cap", true, ACT_SET_MAXP_UP});
+  m.items.push_back({std::string("FULLSCREEN: ") + (fullscreen ? "ON" : "OFF"), "Alt+Enter, saved for next run", true, ACT_SET_FULLSCREEN});
   m.items.push_back({"APPLY", "writes movement.cfg now", true, ACT_SET_APPLY});
   m.items.push_back({"BACK", "", true, ACT_BACK});
   if(m.selected >= (int)m.items.size()) m.selected = 0;
@@ -1394,7 +1400,17 @@ static void applyMenuAction(App& app, AppConfig& cfg, int act){
       app.toastTimer = 2.5f;
       break;
     case ACT_SET_BOOM: break;
-    case ACT_SETTINGS: buildSettingsMenu(app.menu, app.player.cfg, app.lobby.maxPlayers); app.uiPanel = 2; break;
+    case ACT_SET_FULLSCREEN: {
+      bool want = !app.plat->isFullscreen();
+      app.plat->setFullscreen(want);
+      app.profile.fullscreen = want ? 1 : 0;
+      saveProfile(app.profilePath, app.profile);
+      buildSettingsMenu(app.menu, app.player.cfg, app.lobby.maxPlayers, app.plat->isFullscreen());
+      snprintf(app.toast, sizeof(app.toast), "fullscreen %s (saved)", want ? "on" : "off");
+      app.toastTimer = 2.0f;
+      break;
+    }
+    case ACT_SETTINGS: buildSettingsMenu(app.menu, app.player.cfg, app.lobby.maxPlayers, app.plat->isFullscreen()); app.uiPanel = 2; break;
     case ACT_CREDITS:  buildCreditsMenu(app.menu); app.uiPanel = 3; break;
     case ACT_EXIT:     if(app.plat) app.plat->shutdown(); exit(0);
     case ACT_BACK:     buildMainMenu(app.menu); app.uiPanel = 0; break;
@@ -1407,35 +1423,35 @@ static void applyMenuAction(App& app, AppConfig& cfg, int act){
     case ACT_SET_THIRD:
       app.player.cfg.thirdPerson = !app.player.cfg.thirdPerson;
       app.player.cfg.saveToFile(cfg.cfgPath);
-      buildSettingsMenu(app.menu, app.player.cfg, app.lobby.maxPlayers);
+      buildSettingsMenu(app.menu, app.player.cfg, app.lobby.maxPlayers, app.plat ? app.plat->isFullscreen() : false);
       break;
     case ACT_SET_INVX:
       app.player.cfg.invertMouseX = !app.player.cfg.invertMouseX;
       app.player.cfg.saveToFile(cfg.cfgPath);
-      buildSettingsMenu(app.menu, app.player.cfg, app.lobby.maxPlayers);
+      buildSettingsMenu(app.menu, app.player.cfg, app.lobby.maxPlayers, app.plat ? app.plat->isFullscreen() : false);
       break;
     case ACT_SET_INVY:
       app.player.cfg.invertMouseY = !app.player.cfg.invertMouseY;
       app.player.cfg.saveToFile(cfg.cfgPath);
-      buildSettingsMenu(app.menu, app.player.cfg, app.lobby.maxPlayers);
+      buildSettingsMenu(app.menu, app.player.cfg, app.lobby.maxPlayers, app.plat ? app.plat->isFullscreen() : false);
       break;
     case ACT_SET_SENS_UP:
       app.player.cfg.mouseSensitivity *= 1.25f;
       app.player.cfg.saveToFile(cfg.cfgPath);
-      buildSettingsMenu(app.menu, app.player.cfg, app.lobby.maxPlayers);
+      buildSettingsMenu(app.menu, app.player.cfg, app.lobby.maxPlayers, app.plat ? app.plat->isFullscreen() : false);
       break;
     case ACT_SET_SENS_DOWN:
       app.player.cfg.mouseSensitivity /= 1.25f;
       app.player.cfg.saveToFile(cfg.cfgPath);
-      buildSettingsMenu(app.menu, app.player.cfg, app.lobby.maxPlayers);
+      buildSettingsMenu(app.menu, app.player.cfg, app.lobby.maxPlayers, app.plat ? app.plat->isFullscreen() : false);
       break;
     case ACT_SET_MAXP_UP:
       app.lobby.maxPlayers = app.lobby.maxPlayers >= net::kMaxPlayers ? 2 : app.lobby.maxPlayers + 1;
-      buildSettingsMenu(app.menu, app.player.cfg, app.lobby.maxPlayers);
+      buildSettingsMenu(app.menu, app.player.cfg, app.lobby.maxPlayers, app.plat ? app.plat->isFullscreen() : false);
       break;
     case ACT_SET_MAXP_DOWN:
       app.lobby.maxPlayers = app.lobby.maxPlayers <= 2 ? net::kMaxPlayers : app.lobby.maxPlayers - 1;
-      buildSettingsMenu(app.menu, app.player.cfg, app.lobby.maxPlayers);
+      buildSettingsMenu(app.menu, app.player.cfg, app.lobby.maxPlayers, app.plat ? app.plat->isFullscreen() : false);
       break;
     default: break;
   }
@@ -1650,6 +1666,62 @@ static void renderLobbyScreen(App& app){
 }
 
 // Render the menu and the lobby headlessly, so the UI can be looked at without a desk.
+// Prints exactly what the menu computes for one physical cursor position, so a wrong mapping shows
+// up as one line of output from his machine instead of a guess from here.
+static int runUiProbe(App& app, AppConfig& cfg){
+  buildMainMenu(app.menu);
+  app.uiPanel = 0;
+  app.screen = Screen::MainMenu;
+  float hs = app.renderer.hudScale();
+  float x0 = 70.0f*hs, y0 = 96.0f*hs;
+  RawInput raw;
+  if(app.plat->canInjectMouse()){
+    { RawInput drain; app.plat->pump(drain); app.plat->sleepMs(5); }   // drop queued OS events first
+    app.plat->injectMouse((float)cfg.uiProbeX, (float)cfg.uiProbeY, false);
+    for(int i=0;i<4;++i){ RawInput one; app.plat->pump(one); raw = one; app.plat->sleepMs(3); }
+  } else {
+    app.plat->pump(raw);
+  }
+  logLine("[uiprobe] window %dx%d, hudScale %.3f, item height %.1f", raw.winW, raw.winH, (double)hs,
+          (double)(app.menu.itemH*hs));
+  logLine("[uiprobe] asked for physical %d,%d -> cursor reported as %.1f,%.1f (client pixels)",
+          cfg.uiProbeX, cfg.uiProbeY, (double)raw.mouseX, (double)raw.mouseY);
+  int hover = app.menu.hitTest(raw.mouseX, raw.mouseY, x0, y0);
+  logLine("[uiprobe] hit-test row %d (%s), list starts at %.1f,%.1f, %d rows",
+          hover, hover >= 0 && hover < (int)app.menu.items.size() ? app.menu.items[(size_t)hover].label.c_str() : "none",
+          (double)x0, (double)y0, (int)app.menu.items.size());
+  // the same set of known client positions on every platform, so two runs can be compared line
+  // for line: same physical position in, same row out, or the mapping is wrong
+  const int probeXY[5][2] = { {300,200}, {110,109}, {110,415}, {600,300}, {10,700} };
+  for(const auto& xy : probeXY){
+    RawInput d; app.plat->pump(d); app.plat->sleepMs(3);
+    app.plat->injectMouse((float)xy[0], (float)xy[1], false);
+    RawInput r;
+    for(int i=0;i<3;++i){ RawInput one; app.plat->pump(one); r = one; app.plat->sleepMs(3); }
+    int row = app.menu.hitTest(r.mouseX, r.mouseY, x0, y0);
+    logLine("[uiprobe] map %4d,%4d -> cursor %6.1f,%6.1f -> row %2d  %s", xy[0], xy[1],
+            (double)r.mouseX, (double)r.mouseY, row,
+            row >= 0 && row < (int)app.menu.items.size() ? app.menu.items[(size_t)row].label.c_str() : "-");
+  }
+  for(int i = 0; i < (int)app.menu.items.size(); ++i)
+    logLine("[uiprobe]   row %d at y %.1f..%.1f  %s", i, (double)(y0 + (float)i*app.menu.itemH*hs),
+            (double)(y0 + (float)(i+1)*app.menu.itemH*hs), app.menu.items[(size_t)i].label.c_str());
+  // fullscreen must be reversible, so the probe switches it on, reads the new client size, and
+  // switches it straight back off
+  {
+    RawInput a, b;
+    app.plat->setFullscreen(true);
+    for(int i=0;i<8;++i){ app.plat->pump(a); app.plat->sleepMs(5); }
+    logLine("[uiprobe] fullscreen on  -> client %dx%d, reported fullscreen %d", a.winW, a.winH, app.plat->isFullscreen() ? 1 : 0);
+    app.plat->setFullscreen(false);
+    for(int i=0;i<8;++i){ app.plat->pump(b); app.plat->sleepMs(5); }
+    logLine("[uiprobe] fullscreen off -> client %dx%d, reported fullscreen %d", b.winW, b.winH, app.plat->isFullscreen() ? 1 : 0);
+  }
+  app.renderer.shutdown();
+  app.plat->shutdown();
+  return 0;
+}
+
 // Phase 9: measure what can be measured on this machine, and say what that machine is.
 static void updateFootsteps(App& app, float frameTime);
 
@@ -1832,6 +1904,7 @@ static int runMenuTest(App& app, AppConfig& cfg){
   int fails = 0;
   auto rowY = [&](int i){ return y0 + (float)i * app.menu.itemH * hs + app.menu.itemH*hs*0.4f; };
   auto pumpOnce = [&](float mx, float my, bool click, RawInput& raw){
+    { RawInput drain; app.plat->pump(drain); app.plat->sleepMs(2); }   // drain queued OS events first
     app.plat->injectMouse(mx, my, click);
     bool sawClick = false;
     for(int i=0;i<6;++i){
@@ -1886,7 +1959,7 @@ static int runMenuTest(App& app, AppConfig& cfg){
     if(!ok) ++fails;
   }
   // 3. a slider drag: press on the handle, move across the track, release, then Apply
-  buildSettingsMenu(app.menu, app.player.cfg, app.lobby.maxPlayers);
+  buildSettingsMenu(app.menu, app.player.cfg, app.lobby.maxPlayers, app.plat->isFullscreen());
   app.uiPanel = 2;
   int srow = -1;
   for(int i = 0; i < (int)app.menu.items.size(); ++i)
@@ -1957,7 +2030,7 @@ static int runUiShot(App& app, AppConfig& cfg){
   renderMenuScreen(app);
   shot("menu-main");
   // settings and credits, because they are real panels and should be looked at too
-  buildSettingsMenu(app.menu, app.player.cfg, app.lobby.maxPlayers);
+  buildSettingsMenu(app.menu, app.player.cfg, app.lobby.maxPlayers, app.plat->isFullscreen());
   app.uiPanel = 2;
   renderMenuScreen(app);
   shot("menu-settings");
@@ -2204,6 +2277,7 @@ static int runInteractive(App& app, AppConfig& cfg){
   buildLobbyWorld(app.lobbyWorld);
   app.lobbyMesh = app.renderer.createMesh(app.lobbyWorld.verts);
   buildMainMenu(app.menu);
+  if(app.profile.fullscreen) app.plat->setFullscreen(true);   // the choice from last run
   app.screen = cfg.skipMenu ? Screen::Match : Screen::MainMenu;
   if(app.screen == Screen::MainMenu) app.audio.playAmbience(4);   // the menu loop
   app.plat->setMouseCapture(app.screen == Screen::Match);
@@ -2323,6 +2397,7 @@ static int runInteractive(App& app, AppConfig& cfg){
     logLine("[net] interactive %s on port %d", app.netMode == net::NetMode::Host ? "host" : "client", cfg.netPort);
   }
 
+  if(cfg.uiProbe) return runUiProbe(app, cfg);
   if(cfg.benchFrames > 0) return runBench(app, cfg);
   if(cfg.audioTest) return runAudioTest(app, cfg);
   if(cfg.menuTest) return runMenuTest(app, cfg);
@@ -2453,8 +2528,26 @@ static int runInteractive(App& app, AppConfig& cfg){
       app.menuTime += (float)dtUi;
       if(app.toastTimer > 0.0f) app.toastTimer -= (float)dtUi;
       float hs = app.renderer.hudScale();
+      app.plat->setMouseCapture(app.screen == Screen::Match && raw.focus);
       int hover = app.menu.hitTest(raw.mouseX, raw.mouseY, 70.0f*hs, 96.0f*hs);
-      if(raw.pressed[KEY_ESC]){
+      if(raw.pressed[KEY_ENTER] && raw.down[KEY_LALT]){
+        bool want = !app.plat->isFullscreen();
+        app.plat->setFullscreen(want);
+        app.profile.fullscreen = want ? 1 : 0;
+        saveProfile(app.profilePath, app.profile);
+        snprintf(app.toast, sizeof(app.toast), "fullscreen %s", want ? "on" : "off");
+        app.toastTimer = 2.0f;
+        logLine("[ui] Alt+Enter: fullscreen %s", want ? "on" : "off");
+      }
+      if(raw.pressed[KEY_ESC] && app.plat->isFullscreen()){
+        // a fullscreen the player cannot leave is worse than no fullscreen
+        app.plat->setFullscreen(false);
+        app.profile.fullscreen = 0;
+        saveProfile(app.profilePath, app.profile);
+        snprintf(app.toast, sizeof(app.toast), "fullscreen off (Esc)");
+        app.toastTimer = 2.0f;
+        logLine("[ui] Esc left fullscreen");
+      } else if(raw.pressed[KEY_ESC]){
         if(app.screen == Screen::Lobby){
           app.screen = Screen::MainMenu;
           app.lobby.inRoom = false;
@@ -2777,6 +2870,7 @@ int runApp(int argc, char** argv){
     else if(!strcmp(argv[i],"--forceend") && i+1<argc) cfg.forceEnd = (float)atof(argv[++i]);
     else if(!strcmp(argv[i],"--menutest")) cfg.menuTest = true;
     else if(!strcmp(argv[i],"--audiotest")) cfg.audioTest = true;
+    else if(!strcmp(argv[i],"--uiprobe") && i+2<argc){ cfg.uiProbe = true; cfg.uiProbeX = atoi(argv[++i]); cfg.uiProbeY = atoi(argv[++i]); }
     else if(!strcmp(argv[i],"--bench") && i+1<argc) cfg.benchFrames = atoi(argv[++i]);
     else if(!strcmp(argv[i],"--bots") && i+1<argc) cfg.botCount = atoi(argv[++i]);
     else if(!strcmp(argv[i],"--smoke") && i+1<argc) cfg.smokeSeconds = (float)atof(argv[++i]);

@@ -30,6 +30,22 @@ static char  g_text[32]={};
 static int   g_textLen=0;
 static bool  g_backspace=false;
 static POINT g_lastCursor{0,0};
+static float g_mouseX=0.0f, g_mouseY=0.0f;     // client pixels, the space the UI is laid out in
+static bool  g_haveMouseMsg=false;              // a mouse message arrived this frame
+static bool  g_everMouseMsg=false;              // the cursor has been over this window at least once
+static int   g_cursorHidden=0;
+static HWND  g_hwnd=nullptr;
+static bool  g_fullscreen=false;
+static RECT  g_windowedRect{0,0,0,0};
+static DWORD g_windowedStyle=0;
+
+static void showCursorAgain(){
+  while(g_cursorHidden > 0){ ShowCursor(TRUE); --g_cursorHidden; }
+  while(g_cursorHidden < 0){ ShowCursor(FALSE); ++g_cursorHidden; }
+}
+static void hideCursorOnce(){
+  if(g_cursorHidden <= 0){ ShowCursor(FALSE); g_cursorHidden = 1; }
+}
 
 static int mapKey(WPARAM vk){
   switch(vk){
@@ -64,9 +80,25 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l){
       g_w = LOWORD(l); g_h = HIWORD(l); g_resized = true; return 0;
     case WM_SETFOCUS: g_focus = true; return 0;
     case WM_KILLFOCUS:
+      // losing focus must hand the mouse back: a hidden cursor in a window that no longer has
+      // focus is exactly how a game ends up unusable after an alt-tab
       g_focus = false;
       memset(g_keys, 0, sizeof(g_keys));
+      if(g_mouseCaptured){ ReleaseCapture(); g_mouseCaptured = false; }
+      showCursorAgain();
       return 0;
+    case WM_ACTIVATE:
+      if(LOWORD(w) == WA_INACTIVE){
+        g_focus = false;
+        memset(g_keys, 0, sizeof(g_keys));
+        if(g_mouseCaptured){ ReleaseCapture(); g_mouseCaptured = false; }
+        showCursorAgain();
+      } else {
+        g_focus = true;
+      }
+      return 0;
+    case WM_ENTERSIZEMOVE: return 0;
+    case WM_EXITSIZEMOVE: return 0;
     case WM_KEYDOWN: case WM_SYSKEYDOWN: {
       int k = mapKey(w);
       if(k>=0){ if(!g_keys[k]) g_pressed[k]=true; g_keys[k]=true; }
@@ -92,6 +124,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l){
       return 0;
     }
     case WM_MOUSEMOVE: {
+      // client pixels, always: this is the space the UI hit-tests in
+      g_mouseX = (float)(short)LOWORD(l);
+      g_mouseY = (float)(short)HIWORD(l);
+      g_haveMouseMsg = true;
+      g_everMouseMsg = true;
       if(g_focus && g_mouseCaptured){
         POINT p; GetCursorPos(&p);
         int cx = g_w/2, cy = g_h/2;
@@ -117,6 +154,7 @@ public:
   volatile bool running_ = false;
   Audio* audio_ = nullptr;
   bool init(const char* title, int w, int h, bool fullscreen) override {
+    SetProcessDPIAware();          // client pixels must match what the UI draws in
     HINSTANCE inst = GetModuleHandleW(nullptr);
     WNDCLASSEXW wc = {sizeof(wc)};
     wc.style = CS_OWNDC;
@@ -133,6 +171,12 @@ public:
                             CW_USEDEFAULT, CW_USEDEFAULT, rc.right-rc.left, rc.bottom-rc.top,
                             nullptr, nullptr, inst, nullptr);
     if(!hwnd_) return false;
+    {
+      DWORD st = (DWORD)GetWindowLongW(hwnd_, GWL_STYLE);
+      logLine("[win32] window style 0x%08lx: caption %d, thick frame (resizable) %d, minimize box %d, system menu %d",
+              (unsigned long)st, (st & WS_CAPTION) ? 1 : 0, (st & WS_THICKFRAME) ? 1 : 0,
+              (st & WS_MINIMIZEBOX) ? 1 : 0, (st & WS_SYSMENU) ? 1 : 0);
+    }
     hdc_ = GetDC(hwnd_);
 
     PIXELFORMATDESCRIPTOR pfd = {};
@@ -174,17 +218,21 @@ public:
 
     ShowWindow(hwnd_, SW_SHOW);
     SetForegroundWindow(hwnd_);
-    SetCapture(hwnd_);
-    g_mouseCaptured = true;
-    ShowCursor(FALSE);
+    g_hwnd = hwnd_;
+    // The window starts as an ordinary window: visible cursor, no capture, movable and resizable.
+    // Capture belongs to the match, and the game asks for it there.
+    g_mouseCaptured = false;
+    showCursorAgain();
+    g_fullscreen = false;
     QueryPerformanceFrequency(&freq_);
     QueryPerformanceCounter(&start_);
     g_w = w; g_h = h;
+    if(fullscreen) setFullscreen(true);
     return true;
   }
 
   void shutdown() override {
-    ShowCursor(TRUE);
+    showCursorAgain();
     if(glrc_){ wglMakeCurrent(nullptr,nullptr); wglDeleteContext(glrc_); glrc_=nullptr; }
     if(hdc_ && hwnd_){ ReleaseDC(hwnd_, hdc_); hdc_=nullptr; }
     if(hwnd_){ DestroyWindow(hwnd_); hwnd_=nullptr; }
@@ -207,7 +255,16 @@ public:
     in.textLen = g_textLen;
     for(int i=0;i<g_textLen;++i) in.text[i] = g_text[i];
     in.backspace = g_backspace;
-    { POINT p; GetCursorPos(&p); ScreenToClient(hwnd_, &p); in.mouseX = (float)p.x; in.mouseY = (float)p.y; }
+    if(g_mouseCaptured){
+      in.mouseX = (float)(g_w/2); in.mouseY = (float)(g_h/2);   // the cursor is parked in the middle
+    } else {
+      if(!g_everMouseMsg){                     // only seed from the OS until the first mouse message
+        POINT p; GetCursorPos(&p); ScreenToClient(hwnd_, &p);
+        g_mouseX = (float)p.x; g_mouseY = (float)p.y;
+      }
+      in.mouseX = g_mouseX; in.mouseY = g_mouseY;
+    }
+    g_haveMouseMsg = false;
     for(int i=0;i<KEY_COUNT;i++){ in.down[i]=g_keys[i]; in.pressed[i]=g_pressed[i]; }
     in.winW = g_w; in.winH = g_h;
     in.resized = g_resized; g_resized = false;
@@ -238,7 +295,64 @@ public:
   }
 
   void sleepMs(int ms) override { Sleep(ms); }
-  void setMouseCapture(bool on) override { g_mouseCaptured = on; ShowCursor(on ? FALSE : TRUE); }
+  // The Win32 build can drive its own menu now: the same messages a real mouse produces, posted
+  // with client coordinates, so --menutest exercises this path instead of only the SDL one.
+  bool canInjectMouse() const override { return true; }
+  void injectMouse(float x, float y, bool click) override {
+    injectMouseButton(x, y, 0);
+    if(click){ injectMouseButton(x, y, 1); injectMouseButton(x, y, 2); }
+  }
+  void injectMouseButton(float x, float y, int kind) override {
+    if(!hwnd_) return;
+    LPARAM lp = MAKELPARAM((int)x, (int)y);
+    UINT msg = (kind == 1) ? WM_LBUTTONDOWN : (kind == 2) ? WM_LBUTTONUP : WM_MOUSEMOVE;
+    PostMessageW(hwnd_, msg, (kind == 1) ? MK_LBUTTON : 0, lp);   // queued, so the game reads it in its own pump
+  }
+
+  void setMouseCapture(bool on) override {
+    if(on && !g_focus) on = false;               // never grab the mouse from a background window
+    if(on == g_mouseCaptured) return;
+    if(on){
+      SetCapture(hwnd_);
+      hideCursorOnce();
+      POINT c{(LONG)(g_w/2), (LONG)(g_h/2)};
+      ClientToScreen(hwnd_, &c);
+      SetCursorPos(c.x, c.y);
+      g_mouseCaptured = true;
+    } else {
+      if(GetCapture() == hwnd_) ReleaseCapture();
+      showCursorAgain();
+      g_mouseCaptured = false;
+    }
+    logLine("[win32] mouse capture %s", on ? "on" : "off");
+  }
+
+  bool isFullscreen() const override { return g_fullscreen; }
+
+  void setFullscreen(bool on) override {
+    if(!hwnd_ || on == g_fullscreen) return;
+    if(on){
+      g_windowedStyle = (DWORD)GetWindowLongW(hwnd_, GWL_STYLE);
+      GetWindowRect(hwnd_, &g_windowedRect);
+      MONITORINFO mi = {sizeof(mi)};
+      if(GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTOPRIMARY), &mi)){
+        SetWindowLongW(hwnd_, GWL_STYLE, WS_POPUP | WS_VISIBLE);
+        SetWindowPos(hwnd_, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
+                     mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top,
+                     SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+      }
+      g_fullscreen = true;
+    } else {
+      SetWindowLongW(hwnd_, GWL_STYLE, g_windowedStyle ? g_windowedStyle : (WS_OVERLAPPEDWINDOW | WS_VISIBLE));
+      SetWindowPos(hwnd_, nullptr, g_windowedRect.left, g_windowedRect.top,
+                   g_windowedRect.right - g_windowedRect.left, g_windowedRect.bottom - g_windowedRect.top,
+                   SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOZORDER);
+      g_fullscreen = false;
+    }
+    GetClientRect(hwnd_, &g_windowedRect);        // reuse as a scratch rect
+    g_w = g_windowedRect.right; g_h = g_windowedRect.bottom; g_resized = true;
+    logLine("[win32] fullscreen %s, client %dx%d", g_fullscreen ? "on" : "off", g_w, g_h);
+  }
 
   // ---- audio: waveOut, the simple Win32 path (winmm, no COM, no device enumeration) ----
   bool startAudio(Audio& a) override {

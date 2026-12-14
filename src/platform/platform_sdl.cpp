@@ -11,6 +11,8 @@ class SdlPlatform : public Platform {
 public:
   bool buttonDown_ = false;
   SDL_AudioDeviceID dev_ = 0;
+  bool captured_ = false;
+  bool fullscreen_ = false;
   bool init(const char* title, int w, int h, bool fullscreen) override {
     if(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_TIMER) != 0) return false;
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
@@ -18,7 +20,7 @@ public:
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
-    Uint32 flags = SDL_WINDOW_OPENGL | (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+    Uint32 flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
     win_ = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, w, h, flags);
     if(!win_) return false;
     ctx_ = SDL_GL_CreateContext(win_);
@@ -91,7 +93,22 @@ public:
   void* glProc(const char* name) override { return (void*)SDL_GL_GetProcAddress(name); }
   void setTitle(const char* t) override { SDL_SetWindowTitle(win_, t); }
   void sleepMs(int ms) override { SDL_Delay(ms); }
-  void setMouseCapture(bool on) override { SDL_SetRelativeMouseMode(on ? SDL_TRUE : SDL_FALSE); SDL_ShowCursor(on ? SDL_DISABLE : SDL_ENABLE); }
+  void setMouseCapture(bool on) override {
+    if(on == captured_) return;
+    captured_ = on;
+    SDL_SetRelativeMouseMode(on ? SDL_TRUE : SDL_FALSE);
+    SDL_ShowCursor(on ? SDL_DISABLE : SDL_ENABLE);
+  }
+  bool isFullscreen() const override { return fullscreen_; }
+  void setFullscreen(bool on) override {
+    if(!win_ || on == fullscreen_) return;
+    if(SDL_SetWindowFullscreen(win_, on ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0) != 0){
+      logLine("[sdl] fullscreen switch failed: %s", SDL_GetError());
+      return;
+    }
+    fullscreen_ = on;
+    logLine("[sdl] fullscreen %s", on ? "on" : "off");
+  }
   const char* name() const override { return "sdl2"; }
   void injectMouse(float x, float y, bool click) override;
   bool startAudio(Audio& a) override {

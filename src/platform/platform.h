@@ -41,6 +41,8 @@ public:
   virtual void setTitle(const char* title) = 0;
   virtual void sleepMs(int ms) = 0;
   virtual void setMouseCapture(bool on) = 0;
+  virtual void setFullscreen(bool on){ (void)on; }
+  virtual bool isFullscreen() const { return false; }
   virtual const char* name() const = 0;
   // Test hook: push a real cursor move / left click into the platform event queue, so the menu is
   // driven through the same path a person's mouse takes.

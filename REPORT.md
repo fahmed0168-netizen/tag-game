@@ -689,3 +689,64 @@ TAG-GAME.exe --reach        # 26 routes, exit code is the number that failed
 TAG-GAME.exe --audiotest    # per-sound frames mixed and peak; tells us if his audio device works
 TAG-GAME.exe --bench 240    # frame time, draw calls, physics cost, memory on his machine
 ```
+
+
+## v1.0.1 - the Windows window and mouse fixes
+
+He ran v1.0.0 on real Windows and reported two things: the window could not be moved and would not
+go fullscreen, and some buttons did not work with the cursor lock broken. Both were real, and both
+came from the Win32 layer never being exercised - `--menutest` could only run on the SDL build,
+so the mouse-driven menu had been proven on Linux and shipped untested on the only platform he
+uses. Wine could not have shown either bug.
+
+### What was actually wrong
+
+1. **The window grabbed the mouse and hid the cursor at startup**, before any game state existed:
+   `SetCapture(hwnd)` plus `ShowCursor(FALSE)` in `init()`. With the OS capture held from the first
+   frame, the window cannot be dragged by its title bar and the menus have no usable pointer. That
+   is "I can't move the window" and "the cursor lock is broken" in one line of code.
+2. **Mouse positions were being overwritten.** `WM_MOUSEMOVE` was read only while captured, and
+   every frame the position was re-read with `GetCursorPos` + `ScreenToClient`. Under DPI scaling
+   or after a resize those do not agree with the client pixels the UI is laid out in, so hit-tests
+   landed on the wrong row or nowhere - "some of the buttons are not working". The Win32 build was
+   also not DPI aware at all.
+3. **Focus loss left the mouse captured.** `WM_KILLFOCUS` cleared the keys but never released the
+   capture or the hidden cursor, so an alt-tab left the game with no pointer.
+4. **No fullscreen at all**: `init()` ignored its `fullscreen` argument and nothing ever changed
+   the window style.
+
+### What changed
+
+- The window is created as a normal window (`WS_OVERLAPPEDWINDOW`: caption, resizable, minimise
+  box, system menu - logged at startup) and starts with a visible cursor and no capture.
+- Capture follows game state: captured only on the match screen and only while the window has
+  focus, released everywhere else, and released on `WM_KILLFOCUS` and `WM_ACTIVATE(WA_INACTIVE)`
+  with the cursor restored.
+- Mouse position comes from `WM_MOUSEMOVE` in client pixels, the same space the UI draws in, with
+  `GetCursorPos` only as a seed before the first mouse message. The process is DPI aware.
+- Fullscreen: a FULLSCREEN row in Settings, Alt+Enter anywhere, and Esc leaves fullscreen before it
+  does anything else, so it can always be undone without knowing a shortcut. The choice is saved in
+  `tag-profile.txt` and restored at startup. The SDL build got the same switch.
+
+### How it was proven here
+
+- `--menutest` now runs on the **Windows** build too, because the Win32 platform can post the same
+  mouse messages a real mouse produces. On the exe under Wine: 0 failures - hover on all ten rows,
+  four clicks through Settings, Back, Customize, Back, a slider drag of 40 px moving the value
+  0.0022 -> 0.0049, and APPLY writing it to `movement.cfg`. `screenshots/menu-hover-windows.png` is
+  that run.
+- `--uiprobe X Y` maps a physical position through the platform to a logical position and the row
+  it hits. Five known positions give identical results on the SDL and Win32 builds:
+  `300,200 -> row 3 PRIVATE ROOM`, `110,109 -> row 0 PLAY`, `110,415 -> row 9 EXIT GAME`,
+  `600,300 -> no row`, `10,700 -> no row`.
+- `--uiprobe` also switches fullscreen on and off and prints the client size either way
+  (Win32: 1280x720 -> 1280x720 -> 1272x686 windowed).
+
+### What is still not proven
+
+- **Still not run on real Windows.** All of the above is Wine. Wine reproduces message handling and
+  style bits faithfully enough to have caught these bugs, but the DPI behaviour on his display
+  scale, dragging the window with a real mouse, and real fullscreen switching are his to confirm.
+- If the mapping is still wrong on his machine, `TAG-GAME.exe --uiprobe 300 200` prints the
+  position it received, the logical position it computed and the row it hit, and that one line
+  says which part is off.
