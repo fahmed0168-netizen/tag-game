@@ -12,7 +12,27 @@ struct MenuItem {
   std::string note;      // shown greyed on the right when the item is unavailable
   bool enabled = true;
   int action = 0;
+  // A slider item draws a track and a handle you can drag. The handle writes straight into the
+  // float it points at, and the menu records that a value changed so the owner can save it.
+  bool slider = false;
+  float* value = nullptr;
+  float lo = 0.0f, hi = 1.0f;
+  const char* fmt = "%.4f";
 };
+
+// The slider track, in the same coordinates the renderer uses: [x0 + 300*s, x0 + 440*s].
+inline float sliderTrackX0(float x0, float s){ return x0 + 300.0f*s; }
+inline float sliderTrackW(float s){ return 140.0f*s; }
+inline float sliderValueAt(float mx, float x0, float s, float lo, float hi){
+  float t = (mx - sliderTrackX0(x0, s)) / sliderTrackW(s);
+  if(t < 0.0f) t = 0.0f; if(t > 1.0f) t = 1.0f;
+  return lo + (hi - lo) * t;
+}
+inline float sliderHandleX(float v, float x0, float s, float lo, float hi){
+  float t = (hi > lo) ? (v - lo) / (hi - lo) : 0.0f;
+  if(t < 0.0f) t = 0.0f; if(t > 1.0f) t = 1.0f;
+  return sliderTrackX0(x0, s) + sliderTrackW(s) * t;
+}
 
 struct Menu {
   std::string title;
