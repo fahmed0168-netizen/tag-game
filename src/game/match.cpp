@@ -239,9 +239,10 @@ void RoundManager::buildParticipants(Vec3 spawn, float spawnYaw){
     {3.0f,0,-3.0f},{-3.0f,0,-3.0f},{3.0f,0,3.0f},{-3.0f,0,3.0f},
     {6.0f,0,0.0f},{-6.0f,0,0.0f},{0.0f,0,5.5f}
   };
+  nextId_ = 1;
   for(int i=0;i<cfg_.botCount;++i){
     Participant b;
-    b.id = i+1; b.isBot = true; b.isLocal = false;
+    b.id = nextId_++; b.isBot = true; b.isLocal = false;
     b.name = kBotNames[i % 7];
     b.shirt = kBotColors[i % 7];
     Vec3 off = ring[i % 7];
@@ -291,7 +292,7 @@ void RoundManager::forceEndRound(){ if(phase_ == RoundPhase::Playing) finishRoun
 void RoundManager::addBot(){
   if((int)players_.size() > cfg_.maxBots) return;
   Participant b;
-  b.id = (int)players_.size();
+  b.id = nextId_++;
   b.isBot = true;
   b.name = kBotNames[(b.id-1) % 7];
   b.shirt = kBotColors[(b.id-1) % 7];
@@ -311,6 +312,7 @@ void RoundManager::removeBot(){
 }
 
 float RoundManager::timeLeft() const {
+  if(displayTimeLeft_ >= 0.0f) return displayTimeLeft_;
   if(!mode_) return 0.0f;
   return std::max(0.0f, mode_->roundSeconds() - elapsed_);
 }
@@ -415,6 +417,7 @@ void RoundManager::runTagPass(float now){
     lastTagFrom_ = from.id;
     lastTagTo_ = to->id;
     lastTagAge_ = 0.0f;
+    lastTagDistance_ = bestD;
     logLine("[tag] %s -> %s at %.2f m (%.1fs)", from.name.c_str(), to->name.c_str(), (double)bestD, (double)now);
   }
 }
@@ -484,6 +487,8 @@ void RoundManager::update(float dt, const InputState& localInput){
     InputState in;
     if(p.isLocal){
       in = localInput;
+    } else if(p.isRemote){
+      in = remoteInputFor(p.id);      // the client's latest input, with edges derived here
     } else {
       updateBot(p, dt);
       in.yaw = p.aiYaw;
@@ -510,6 +515,105 @@ void RoundManager::update(float dt, const InputState& localInput){
 
   // ---- round end ----
   if(mode_->isOver(players_, elapsed_)) finishRound();
+}
+
+
+// ---------------------------------------------------------------- multiplayer
+Participant* RoundManager::findParticipant(int id){
+  for(auto& p : players_) if(p.id == id) return &p;
+  return nullptr;
+}
+
+int RoundManager::addRemotePlayer(const std::string& name, int shirtIndex){
+  if((int)players_.size() >= 10) return -1;
+  Participant p;
+  p.id = nextId_++;
+  p.isBot = false;
+  p.isLocal = false;
+  p.isRemote = true;
+  p.name = name.empty() ? std::string("PLAYER") : name;
+  p.shirt = net::shirtForIndex(shirtIndex);
+  const Vec3 ring[] = {{3.0f,0,-3.0f},{-3.0f,0,-3.0f},{3.0f,0,3.0f},{-3.0f,0,3.0f},
+                       {6.0f,0,0.0f},{-6.0f,0,0.0f},{0.0f,0,5.5f},{0.0f,0,-5.5f},{7.0f,0,7.0f},{-7.0f,0,-7.0f}};
+  Vec3 off = ring[(int)(p.id) % 10];
+  p.spawn = Vec3(spawn_.x + off.x, spawn_.y, spawn_.z + off.z);
+  p.spawnYaw = spawnYaw_;
+  p.move.cfg = players_.empty() ? p.move.cfg : players_[0].move.cfg;
+  p.move.spawn(p.spawn);
+  p.baseGroundSpeed = p.move.cfg.maximumGroundSpeed;
+  p.baseAirSpeed = p.move.cfg.maximumAirSpeed;
+  // a late joiner starts where the mode puts everyone else, not as the tagger
+  if(mode_) mode_->start(players_, clock_);
+  players_.push_back(p);
+  logLine("[match] remote player %s joined as id %d (%d players)", p.name.c_str(), p.id, (int)players_.size());
+  return p.id;
+}
+
+void RoundManager::removeRemotePlayer(int id){
+  for(size_t i=0;i<players_.size();++i){
+    if(players_[i].id == id && players_[i].isRemote){
+      logLine("[match] remote player %s left (%d players)", players_[i].name.c_str(), (int)players_.size()-1);
+      players_.erase(players_.begin() + (long)i);
+      break;
+    }
+  }
+  for(size_t i=0;i<remoteIn_.size();++i) if(remoteIn_[i].first == id){ remoteIn_.erase(remoteIn_.begin()+(long)i); break; }
+  for(size_t i=0;i<remotePrev_.size();++i) if(remotePrev_[i].first == id){ remotePrev_.erase(remotePrev_.begin()+(long)i); break; }
+}
+
+void RoundManager::setRemoteInput(int id, const InputState& in){
+  for(auto& e : remoteIn_) if(e.first == id){ e.second = in; return; }
+  remoteIn_.push_back(std::make_pair(id, in));
+}
+
+InputState RoundManager::remoteInputFor(int id){
+  InputState prev;
+  bool havePrev = false;
+  for(const auto& e : remotePrev_) if(e.first == id){ prev = e.second; havePrev = true; break; }
+  InputState cur;
+  bool have = false;
+  for(const auto& e : remoteIn_) if(e.first == id){ cur = e.second; have = true; break; }
+  if(!have) return prev;                 // no input yet: hold still
+  // the client sends held flags; the edges are derived here so a dropped packet cannot
+  // turn into a double jump
+  cur.jumpPressed   = cur.jumpHeld && (!havePrev || !prev.jumpHeld);
+  cur.crouchPressed = cur.crouchHeld && (!havePrev || !prev.crouchHeld);
+  cur.interactPressed = cur.interactHeld && (!havePrev || !prev.interactHeld);
+  bool stored = false;
+  for(auto& e : remotePrev_) if(e.first == id){ e.second = cur; stored = true; break; }
+  if(!stored) remotePrev_.push_back(std::make_pair(id, cur));
+  return cur;
+}
+
+void RoundManager::setDisplayMode(int modeIndex){
+  switch(modeIndex){
+    case 1: mode_.reset(new InfectionMode()); break;
+    case 2: mode_.reset(new FreezeTagMode()); break;
+    case 3: mode_.reset(new LastStandingMode()); break;
+    default: mode_.reset(new ClassicTagMode()); break;
+  }
+  cfg_.modeIndex = modeIndex;
+}
+
+void RoundManager::setDisplayState(RoundPhase phase, float timeLeft, float elapsed){
+  phase_ = phase;
+  displayTimeLeft_ = timeLeft;
+  elapsed_ = elapsed;
+  if(mode_) countdown_ = (phase == RoundPhase::Countdown) ? timeLeft : countdown_;
+}
+
+void RoundManager::setDisplayResults(const MatchResults& r){
+  results_ = r;
+  phase_ = RoundPhase::Results;
+}
+
+void RoundManager::resetMirror(){
+  players_.clear();
+  mode_.reset();
+  phase_ = RoundPhase::Idle;
+  elapsed_ = 0.0f;
+  tagCount_ = 0;
+  results_ = MatchResults();
 }
 
 } // namespace tag

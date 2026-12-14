@@ -10,6 +10,7 @@
 #include "player/body.h"
 #include "game/testworld.h"
 #include "game/match.h"
+#include "net/net.h"
 #include "game/render_helpers.h"
 #include "tests/selftest.h"
 
@@ -37,8 +38,16 @@ struct AppConfig {
   bool smokeThird = false;
   bool smokeCorner = false;
   bool labels = true;
-  std::vector<Mesh> bodyFallback;          // box figure per participant, drawn through the world path
-  std::vector<Vec3> bodyFallbackColor;
+  // ---- multiplayer ----
+  bool netHost = false;
+  bool netJoin = false;
+  const char* netAddr = "127.0.0.1";
+  int  netPort = 7777;
+  const char* netName = "PLAYER";
+  bool netTest = false;
+  float netTestSeconds = 16.0f;
+  bool netTestQuit = false;
+  int  netBots = 2;
 };
 
 static const float FIXED_DT = 1.0f / 120.0f;
@@ -48,6 +57,17 @@ static void* platformProc(const char* name){ return g_glPlatform ? g_glPlatform-
 // ---------------------------------------------------------------- app state
 struct App {
   Platform* plat = nullptr;
+  net::NetServer server;
+  net::NetClient client;
+  net::NetMode netMode = net::NetMode::Offline;
+  float netClock = 0.0f;
+  float nextSnapshotAt = 0.0f;
+  int   myId = -1;
+  int   lastTagCount = 0;
+  RoundPhase lastPhase = RoundPhase::Idle;
+  std::vector<std::pair<int,float>> netPhase;      // remote walk phase, advanced from movement
+  std::vector<std::pair<int,Vec3>> netPrevPos;
+
   Renderer renderer;
   TestWorld tw;
   Mesh worldMesh;
@@ -152,6 +172,18 @@ static void drawHud(App& app){
   r.drawText(x, y, s, white, 1.0f, buf); y += lineH*1.35f;
   char tb[96]; snprintf(tb, sizeof(tb), "MODE %s   TIME LEFT %5.1f", modeName, (double)m.timeLeft());
   r.drawText(x, y, s, accent, 1.0f, tb); y += lineH;
+  if(app.netMode != net::NetMode::Offline){
+    char nb[160];
+    if(app.netMode == net::NetMode::Host)
+      snprintf(nb, sizeof(nb), "HOST UDP 7777  HUMANS %d  PEERS %d  RTT %.0f ms  SNAP %d",
+               app.server.playerCount(), app.server.peerCount(), (double)app.server.averageRttMs(), app.server.snapshotsSent());
+    else
+      snprintf(nb, sizeof(nb), "NET %s  ID %d  RTT %.0f ms  SNAP %.0f/s  %.0f B/s  ERR %.2f m",
+               app.client.statusText(), app.client.myId(), (double)app.client.rttMs(),
+               (double)app.client.snapshotRate(), (double)app.client.bytesPerSec(), (double)app.client.correctionAverage());
+    r.drawText(x, y, s, app.netMode == net::NetMode::Host ? Vec3(0.55f,0.85f,0.70f) : Vec3(0.75f,0.80f,0.95f), 1.0f, nb);
+    y += lineH;
+  }
   int bots = 0; for(const Participant& p : m.participants()) if(p.isBot) ++bots;
   snprintf(buf, sizeof(buf), "BOTS %d   B +BOT   N -BOT   R RESTART", bots);
   r.drawText(x, y, s, dim, 1.0f, buf); y += lineH;
@@ -302,6 +334,100 @@ static void writeGlDiagnostics(App& app, const AppConfig& cfg){
     logLine("[GL] diagnostics written to %s", path.c_str());
   else
     logLine("[GL] could not write %s", path.c_str());
+}
+
+// ------------------------------------------------------------ multiplayer glue
+// The client keeps no simulation of other players. Each snapshot rebuilds a display copy of the
+// match: the host's numbers for everything except the local player, whose position comes from
+// local prediction, and the other humans, whose positions are interpolated between snapshots.
+static void netMirrorFromSnapshot(App& app, float dt){
+  const net::Snapshot& s = app.client.latest();
+  RoundManager& m = app.match;
+  m.resetMirror();
+  m.setDisplayMode((int)s.modeIndex);
+  m.setDisplayState((RoundPhase)s.phase, s.timeLeft, s.elapsed);
+  m.setDisplayTagCount((int)s.tagCount);
+  std::vector<Participant>& ps = m.participants();
+  for(const auto& sp : s.players){
+    bool isMe = ((int)sp.id == app.client.myId());
+    Participant p;
+    p.id = (int)sp.id;
+    p.isLocal = isMe;
+    p.isBot = (sp.flags & 4) != 0;
+    p.isRemote = !isMe && !p.isBot;
+    p.name = sp.name;
+    p.shirt = net::shirtForIndex((int)sp.shirt);
+    p.state = (PlayerState)sp.state;
+    p.isTagger = (sp.flags & 1) != 0;
+    p.infected = (sp.flags & 2) != 0;
+    p.tagsMade = (int)sp.tagsMade;
+    p.timesTagged = (int)sp.timesTagged;
+    Vec3 pos = sp.pos;
+    float yaw = sp.yaw;
+    if(isMe){
+      pos = app.player.pos;                    // local prediction owns our own body
+      yaw = app.cam.yaw;
+    } else {
+      app.client.sampleRemote((int)sp.id, pos, yaw);
+    }
+    p.move.spawn(pos);
+    p.move.pos = pos;
+    p.move.height = app.player.height;
+    p.aiYaw = yaw;
+    // walk animation from the distance the remote player actually covered
+    float phase = 0.0f, prevSpeed = 0.0f;
+    Vec3 prev = pos;
+    bool had = false;
+    for(auto& e : app.netPrevPos) if(e.first == (int)sp.id){ prev = e.second; had = true; break; }
+    if(had && dt > 1e-5f) prevSpeed = (pos - prev).len() / dt;
+    for(auto& e : app.netPhase) if(e.first == (int)sp.id){ phase = e.second; break; }
+    phase += prevSpeed * dt * 2.2f;
+    bool stored = false;
+    for(auto& e : app.netPhase) if(e.first == (int)sp.id){ e.second = phase; stored = true; break; }
+    if(!stored) app.netPhase.push_back(std::make_pair((int)sp.id, phase));
+    bool storedPos = false;
+    for(auto& e : app.netPrevPos) if(e.first == (int)sp.id){ e.second = pos; storedPos = true; break; }
+    if(!storedPos) app.netPrevPos.push_back(std::make_pair((int)sp.id, pos));
+    p.walkPhase = phase;
+    ps.push_back(p);
+  }
+  // the local player is always first: local() and the camera read players_[0]
+  for(size_t i=1;i<ps.size();++i){
+    if(ps[i].isLocal){ std::swap(ps[0], ps[i]); break; }
+  }
+}
+
+// Local prediction with a smoothed correction. The host owns the truth; a small difference is
+// eased away over a few frames, and only a real desync snaps.
+static void netPredictLocal(App& app, const InputState& in, float dt){
+  app.player.step(in, app.tw.world, dt);
+  const net::Snapshot& s = app.client.latest();
+  for(const auto& sp : s.players){
+    if((int)sp.id != app.client.myId()) continue;
+    Vec3 err = sp.pos - app.player.pos;
+    float d = err.len();
+    app.client.noteCorrection(d);
+    if(d > 2.0f){
+      app.player.pos = sp.pos;
+      app.player.vel = Vec3(0,0,0);
+    } else if(d > 0.001f){
+      app.player.pos = app.player.pos + err * 0.18f;
+    }
+    break;
+  }
+}
+
+static void netLogStats(App& app, float now, const char* tag){
+  if(app.netMode == net::NetMode::Host){
+    logLine("[netstat] %s t=%.1f peers %d humans %d snapshots_sent %d rtt %.0f ms snap_bytes %.0f last '%s'",
+            tag, (double)now, app.server.peerCount(), app.server.playerCount(), app.server.snapshotsSent(),
+            (double)app.server.averageRttMs(), (double)app.server.lastSnapshotBytes(), app.server.lastEvent());
+  } else if(app.netMode == net::NetMode::Client){
+    logLine("[netstat] %s t=%.1f state %s id %d snaps %d snap_rate %.1f/s bytes %.0f/s rtt %.0f ms correction avg %.3f m max %.3f m last '%s'",
+            tag, (double)now, app.client.statusText(), app.client.myId(), app.client.snapshotsReceived(),
+            (double)app.client.snapshotRate(), (double)app.client.bytesPerSec(), (double)app.client.rttMs(),
+            (double)app.client.correctionAverage(), (double)app.client.correctionMax(), app.client.lastEvent());
+  }
 }
 
 static void renderFrame(App& app, const std::vector<SceneVertex>& arms){
@@ -751,6 +877,149 @@ struct DemoRunner {
 };
 
 // --------------------------------------------------------------- interactive
+// ---------------------------------------------------------------- scripted net test
+// Two processes, one script. The host runs the authoritative match and broadcasts; the client
+// sends input and renders what it is told. Everything here is the same code the interactive game
+// uses, so what this proves is what a player gets.
+static int runNetTest(App& app, AppConfig& cfg){
+  const bool host = (app.netMode == net::NetMode::Host);
+  const char* prefix = host ? "host" : "client";
+  int shot = 0;
+  auto capture = [&](const char* name){
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s-%02d-%s.ppm", cfg.shotDir ? cfg.shotDir : ".", prefix, ++shot, name);
+    if(app.renderer.screenshot(path)) logLine("[nettest] screenshot %s", path);
+    else logLine("[nettest] screenshot FAILED %s", path);
+  };
+  float nextStats = 0.0f;
+  bool startShot = false, chaseShot = false, tagShot = false, resultShot = false, endShot = false, afterShot = false;
+  int lastTags = 0, tagsSeen = 0;
+  bool clientSawTag = false, clientSawRound = false;
+  bool clientLeft = false;
+  std::vector<SceneVertex> arms;
+  if(!host){ app.match.setDisplayMode(cfg.modeIndex); }
+
+  for(float t = 0.0f; t < cfg.netTestSeconds; t += FIXED_DT){
+    app.netClock = t;
+    InputState in;
+    // ---- script: stand, run at the other player, stand again ----
+    bool chase = (t > 1.5f && t < 7.5f);
+    Vec3 target(0,0,0); int targetId = -1; float targetDist = 1e9f;
+    for(const Participant& p : app.match.participants()){
+      if(p.isLocal) continue;
+      float d = (p.move.pos - app.player.pos).len();
+      if(p.isRemote) d -= 100.0f;          // always chase the other human, not a bot
+      if(d < targetDist){ targetDist = d; target = p.move.pos; targetId = p.id; }
+    }
+    if(targetDist > 50.0f) targetDist -= 100.0f;
+    if(chase && targetId >= 0){
+      Vec3 d = target - app.player.pos;
+      float want = std::atan2(d.x, d.z);
+      float delta = want - app.cam.yaw;
+      while(delta > PI) delta -= 2.0f*PI;
+      while(delta < -PI) delta += 2.0f*PI;
+      app.cam.yaw += clampf(delta, -3.0f*FIXED_DT, 3.0f*FIXED_DT);
+      in.forward = 1.0f;
+      in.sprint = true;
+    }
+    in.yaw = app.cam.yaw;
+
+    if(host){
+      app.server.poll(app.match, t);
+      app.match.update(FIXED_DT, in);
+      if(Participant* lp = app.match.local()) app.player = lp->move;
+      if(app.match.tagCount() != lastTags){
+        lastTags = app.match.tagCount();
+        app.server.broadcastTag(app.match.lastTagFrom(), app.match.lastTagTo(), app.match.lastTagDistance());
+        logLine("[nettest] host: tag %d -> %d at %.2f m, sent to %d clients",
+                app.match.lastTagFrom(), app.match.lastTagTo(), (double)app.match.lastTagDistance(), app.server.playerCount());
+      }
+      if(app.match.phase() != app.lastPhase){
+        app.lastPhase = app.match.phase();
+        logLine("[nettest] host: phase -> %s", app.match.phase()==RoundPhase::Countdown?"countdown":(app.match.phase()==RoundPhase::Playing?"playing":"results"));
+        if(app.match.phase() == RoundPhase::Results) app.server.broadcastRound(app.match.results(), app.match.phase());
+      }
+      if(t >= app.nextSnapshotAt){ app.server.broadcastSnapshot(app.match, t); app.nextSnapshotAt = t + net::kSnapshotInterval; }
+      if(t > 9.0f && app.match.phase() == RoundPhase::Playing) app.match.forceEndRound();
+      if(!clientLeft && app.server.leaves() > 0){
+        clientLeft = true;
+        logLine("[nettest] host: client left, %d players remain, match keeps running", app.match.playerCount());
+      }
+    } else {
+      app.client.poll(t);
+      if(app.client.state() == net::NetClient::Connected && app.client.hasSnapshot()){
+        netMirrorFromSnapshot(app, FIXED_DT);
+        netPredictLocal(app, in, FIXED_DT);
+        app.client.sendInput(in, t);
+      } else {
+        app.player.step(in, app.tw.world, FIXED_DT);
+      }
+      int f = -1, to = -1; float dist = 0.0f;
+      if(app.client.takeTag(f, to, dist)){
+        clientSawTag = true;
+        ++tagsSeen;
+        logLine("[nettest] client: host tagged %d -> %d at %.2f m, my state is now %s",
+                f, to, (double)dist,
+                app.match.local() ? playerStateName(app.match.local()->state) : "-");
+      }
+      net::RoundReport rep;
+      if(app.client.takeRound(rep)){
+        clientSawRound = true;
+        MatchResults r;
+        r.winner = rep.winner;
+        r.duration = rep.duration;
+        r.tagCount = (int)rep.tagCount;
+        r.lines = rep.lines;
+        app.match.setDisplayResults(r);
+        logLine("[nettest] client: round result '%s', %.1f s, %d tags, %d placement lines",
+                rep.winner.c_str(), (double)rep.duration, (int)rep.tagCount, (int)rep.lines.size());
+      }
+      // leave early, so the host has time to see the disconnect inside the test window
+      if(cfg.netTestQuit && !clientLeft && t > cfg.netTestSeconds - 4.0f){
+        clientLeft = true;
+        app.myId = app.client.myId();       // keep the id for the summary after we hang up
+        app.client.stop();
+        logLine("[nettest] client: leaving the session on purpose");
+      }
+    }
+
+    app.cam.update(FIXED_DT, app.player, app.tw.world);
+    app.hands.update(FIXED_DT, app.player, app.cam, app.tw.world, in, t*8.0f);
+    app.walkPhase += app.player.tel.speedH * FIXED_DT * 2.2f;
+    arms.clear();
+    drawArms(app, arms);
+    renderFrame(app, arms);
+
+    if(t >= nextStats){ netLogStats(app, t, "tick"); nextStats = t + 1.0f; }
+
+    if(!startShot && t > 1.0f){ capture("start"); startShot = true; }
+    if(!chaseShot && t > 2.2f && targetId >= 0 && targetDist < 10.0f){ capture("chase"); chaseShot = true; }
+    if(!tagShot && (host ? lastTags > 0 : clientSawTag)){ capture("tag"); tagShot = true; }
+    if(!resultShot && app.match.phase() == RoundPhase::Results){ capture("results"); resultShot = true; }
+    if(!endShot && t > cfg.netTestSeconds - 1.2f){ capture("end"); endShot = true; }
+    if(host && !afterShot && clientLeft && t > cfg.netTestSeconds - 2.0f){ capture("after-left"); afterShot = true; }
+  }
+
+  netLogStats(app, cfg.netTestSeconds, "final");
+  if(host){
+    logLine("[nettest] host summary: joins %d leaves %d rejects %d snapshots_sent %d peers_left %d humans_left %d",
+            app.server.joins(), app.server.leaves(), app.server.rejects(), app.server.snapshotsSent(),
+            app.server.peerCount(), app.server.playerCount());
+    app.server.broadcastBye("host closing");
+    app.server.stop();
+  } else {
+    logLine("[nettest] client summary: was id %d, snapshots %d at %.1f/s, %.0f B/s, rtt %.0f ms, correction avg %.3f m max %.3f m, lost %d",
+            app.myId, app.client.snapshotsReceived(), (double)app.client.snapshotRate(),
+            (double)app.client.bytesPerSec(), (double)app.client.rttMs(),
+            (double)app.client.correctionAverage(), (double)app.client.correctionMax(), app.client.packetsLost());
+    app.client.stop();
+  }
+  writeGlDiagnostics(app, cfg);
+  app.renderer.shutdown();
+  app.plat->shutdown();
+  return 0;
+}
+
 static int runInteractive(App& app, AppConfig& cfg){
   app.plat = createPlatform();
   if(!app.plat->init("TAG GAME - movement test (phase 2)", cfg.width, cfg.height, cfg.fullscreen)){
@@ -849,6 +1118,31 @@ static int runInteractive(App& app, AppConfig& cfg){
     return 0;
   }
 
+  // ---------------------------------------------------------------- multiplayer
+  if(cfg.netHost || cfg.netJoin || cfg.netTest){
+    if(cfg.netHost || (cfg.netTest && !cfg.netJoin)){
+      app.netMode = net::NetMode::Host;
+      app.match.setup(app.tw.world, cfg.modeIndex, cfg.netBots, app.tw.spawn, app.tw.spawnYaw);
+      if(Participant* lp = app.match.local()) app.player = lp->move;
+      if(!app.server.start((uint16_t)cfg.netPort, net::kMaxPlayers)){
+        logLine("[net] FATAL: could not host on UDP %d", cfg.netPort);
+        app.renderer.shutdown(); app.plat->shutdown(); return 5;
+      }
+      app.myId = 0;
+    } else {
+      app.netMode = net::NetMode::Client;
+      app.client.connectTo(cfg.netAddr, (uint16_t)cfg.netPort, cfg.netName);
+      app.myId = -1;
+    }
+    app.netClock = 0.0f;
+    app.nextSnapshotAt = 0.0f;
+
+    if(cfg.netTest){ return runNetTest(app, cfg); }
+
+    // interactive networked play: the loop below drives the same code
+    logLine("[net] interactive %s on port %d", app.netMode == net::NetMode::Host ? "host" : "client", cfg.netPort);
+  }
+
   if(cfg.demo){
     app.chaseCam = true;      // demo screenshots use a chase view so the player capsule is visible
     DemoRunner demo{app, cfg.shotDir};
@@ -920,9 +1214,44 @@ static int runInteractive(App& app, AppConfig& cfg){
 
     int steps = 0;
     while(accum >= FIXED_DT && steps < 12){
-      app.match.update(FIXED_DT, in);
+      if(app.netMode == net::NetMode::Client && app.client.state() == net::NetClient::Connected && app.client.hasSnapshot())
+        netPredictLocal(app, in, FIXED_DT);      // the client predicts only itself
+      else if(app.netMode != net::NetMode::Client)
+        app.match.update(FIXED_DT, in);
       accum -= FIXED_DT; steps++;
     }
+    // ---- network ----
+    double netNow = app.plat->now();
+    if(app.netMode == net::NetMode::Host){
+      app.server.poll(app.match, (float)netNow);
+      if(app.match.tagCount() != app.lastTagCount){
+        app.lastTagCount = app.match.tagCount();
+        app.server.broadcastTag(app.match.lastTagFrom(), app.match.lastTagTo(), app.match.lastTagDistance());
+      }
+      if(app.match.phase() != app.lastPhase){
+        app.lastPhase = app.match.phase();
+        if(app.match.phase() == RoundPhase::Results) app.server.broadcastRound(app.match.results(), app.match.phase());
+      }
+      if(netNow >= app.nextSnapshotAt){
+        app.server.broadcastSnapshot(app.match, (float)netNow);
+        app.nextSnapshotAt = (float)netNow + net::kSnapshotInterval;
+      }
+    } else if(app.netMode == net::NetMode::Client){
+      app.client.poll((float)netNow);
+      if(app.client.state() == net::NetClient::Connected && app.client.hasSnapshot()){
+        netMirrorFromSnapshot(app, (float)frameTime);
+        app.client.sendInput(in, (float)netNow);
+        int f = -1, to = -1; float dist = 0.0f;
+        if(app.client.takeTag(f, to, dist)) logLine("[net] host tagged %d -> %d at %.2f m", f, to, (double)dist);
+        net::RoundReport rep;
+        if(app.client.takeRound(rep)){
+          MatchResults r;
+          r.winner = rep.winner; r.duration = rep.duration; r.tagCount = (int)rep.tagCount; r.lines = rep.lines;
+          app.match.setDisplayResults(r);
+        }
+      }
+    }
+
     // the camera and the hands read the local player's controller
     if(Participant* lp = app.match.local()) app.player = lp->move;
     app.cam.update((float)frameTime, app.player, app.tw.world);
@@ -971,6 +1300,14 @@ int runApp(int argc, char** argv){
     else if(!strcmp(argv[i],"--smoke-third")) cfg.smokeThird = true;
     else if(!strcmp(argv[i],"--smoke-corner")) cfg.smokeCorner = true;
     else if(!strcmp(argv[i],"--no-labels")) cfg.labels = false;
+    else if(!strcmp(argv[i],"--host")) cfg.netHost = true;
+    else if(!strcmp(argv[i],"--connect") && i+1<argc) { cfg.netJoin = true; cfg.netAddr = argv[++i]; }
+    else if(!strcmp(argv[i],"--port") && i+1<argc) cfg.netPort = atoi(argv[++i]);
+    else if(!strcmp(argv[i],"--name") && i+1<argc) cfg.netName = argv[++i];
+    else if(!strcmp(argv[i],"--nettest")) cfg.netTest = true;
+    else if(!strcmp(argv[i],"--nettest-seconds") && i+1<argc) cfg.netTestSeconds = (float)atof(argv[++i]);
+    else if(!strcmp(argv[i],"--nettest-quit")) cfg.netTestQuit = true;
+    else if(!strcmp(argv[i],"--netbots") && i+1<argc) cfg.netBots = atoi(argv[++i]);
   }
   logInit(cfg.logPath);
   logLine("TAG GAME build %s %s", __DATE__, __TIME__);

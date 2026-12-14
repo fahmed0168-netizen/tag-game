@@ -3,15 +3,15 @@
 A multiplayer parkour tag game written in **pure C++17 + OpenGL 3.3, with no engine**.
 Windows 64-bit. Built for low-end hardware (NVIDIA GT 210, Core 2 Duo, 8 GB RAM).
 
-This repository currently contains **phases 1 to 4** of the design: a hand-made platform
+This repository currently contains **phases 1 to 5** of the design: a hand-made platform
 layer and renderer, a complete movement system, and the tag gameplay layer - player states,
 server-authoritative tag detection, cooldowns, four game modes, a round manager with a
 results screen, an in-round HUD, and simple bots you can play against. Menus, maps, lobby,
-cosmetics, audio and networking come later.
+cosmetics and audio come later.
 
 ## Download
 
-Grab `TAG-GAME-v0.4.2-win64.zip` from the [latest release](../../releases/latest),
+Grab `TAG-GAME-v0.5.0-win64.zip` from the [latest release](../../releases/latest),
 unzip it anywhere and run `TAG-GAME.exe`. No installer, no runtime, no .NET, no
 Visual C++ redistributable.
 
@@ -101,6 +101,23 @@ system. See [REPORT.md](REPORT.md) for the measured numbers and for what is not 
 ![vaulting](screenshots/23-vault.png)
 ![looking right](screenshots/29-look-mouse-right.png)
 ![third person](screenshots/31-third-person-run.png)
+
+## Multiplayer
+
+Two players on the same network, one hosting and one joining. Host-authoritative: the host runs
+the match, validates every tag, and broadcasts the result; a client sends its input and is told
+what happened. The tag rules are the same single authority the offline game uses.
+
+    TAG-GAME.exe --host --port 7777 --bots 2      # on one machine
+    TAG-GAME.exe --connect 192.168.1.20           # on the other (default port 7777)
+
+Up to 10 players in a session. ENet over UDP, port 7777. Remote players are interpolated
+100 ms behind the newest snapshot; your own player is predicted locally and eased back toward
+the host's position. The HUD shows the session state, your id, RTT, snapshot rate and the
+current prediction error.
+
+There is **no matchmaking, no relay and no lobby**: LAN by IP is the baseline, and that is all
+this build does.
 
 ## Tag gameplay
 

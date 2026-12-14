@@ -4,6 +4,7 @@
 #include "../player/movement.h"
 #include "../player/hands.h"
 #include "tag_rules.h"
+#include "../net/protocol.h"
 #include <string>
 #include <memory>
 #include <vector>
@@ -14,6 +15,7 @@ struct Participant {
   int id = 0;
   bool isBot = false;
   bool isLocal = false;
+  bool isRemote = false;      // a human on another machine: its input arrives over the network
   std::string name = "PLAYER";
   Vec3 shirt{0.30f, 0.55f, 0.78f};
   MovementController move;
@@ -155,17 +157,36 @@ public:
   const MatchConfig& config() const { return cfg_; }
   void addBot();
   void forceEndRound();   // test hook: finish the round now
+
+  // ---- multiplayer ----
+  // Remote humans are ordinary participants: the host simulates them from the input their
+  // client sends, and every rule in phase 4 (tag radius, cooldowns, mode rules) applies to them
+  // unchanged. That is what makes the tag authority server-side without a second copy of it.
+  int addRemotePlayer(const std::string& name, int shirtIndex);
+  void removeRemotePlayer(int id);
+  void setRemoteInput(int id, const InputState& in);
+  Participant* findParticipant(int id);
+  int playerCount() const { return (int)players_.size(); }
+
+  // ---- display hooks (client mirror) ----
+  void setDisplayState(RoundPhase phase, float timeLeft, float elapsed);
+  void setDisplayMode(int modeIndex);
+  void setDisplayResults(const MatchResults& r);
+  void setDisplayTagCount(int n){ tagCount_ = n; }
+  void resetMirror();
   void removeBot();
   int tagCount() const { return tagCount_; }
   int lastTagFrom() const { return lastTagFrom_; }
   int lastTagTo() const { return lastTagTo_; }
   float lastTagAge() const { return lastTagAge_; }
+  float lastTagDistance() const { return lastTagDistance_; }
   const char* lastTagReason() const { return lastTagReason_; }
   const CollisionWorld* world = nullptr;
 
 private:
   void buildParticipants(Vec3 spawn, float spawnYaw);
   void updateBot(Participant& b, float dt);
+  InputState remoteInputFor(int id);
   void runTagPass(float now);
   void finishRound();
   std::string nameFor(int id) const;
@@ -182,10 +203,15 @@ private:
   int tagCount_ = 0;
   int lastTagFrom_ = -1, lastTagTo_ = -1;
   float lastTagAge_ = 100.0f;
+  float lastTagDistance_ = 0.0f;
   const char* lastTagReason_ = "";
   MatchResults results_;
+  float displayTimeLeft_ = -1.0f;   // client mirror: the host's clock, not a local guess
   Vec3 spawn_{0,0.05f,-6};
   float spawnYaw_ = 0.0f;
+  int nextId_ = 1;
+  std::vector<std::pair<int, InputState>> remoteIn_;
+  std::vector<std::pair<int, InputState>> remotePrev_;
 };
 
 } // namespace tag

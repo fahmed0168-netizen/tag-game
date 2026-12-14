@@ -316,3 +316,83 @@ body draw counts, GL error). Zero-area triangles now get a safe normal instead o
 
 Checks: 88 passed, 0 failed (84 previous plus four on the character body geometry: no NaN
 vertices, no degenerate triangles, fits the buffer, the box fallback figure has geometry).
+
+
+# Phase 5 - multiplayer
+
+## What was built
+
+- **ENet 1.3.18, vendored** under `third_party/enet` and compiled into both builds. UDP port
+  7777, up to 10 players in a session, as the design document specifies.
+- **Host authority.** The host runs the match and owns every decision: spawning, tag attempts,
+  state changes, round start, round end, mode transitions. Clients send input and nothing else.
+  The tag decision is the phase 4 `TagManager::validate/commit` authority, unchanged and not
+  duplicated: `RoundManager::update` runs it on the host, and the result is broadcast. A client
+  cannot announce a tag; it has no code path that produces one.
+- **Replication.** Client input at 30 Hz, snapshots at 25 Hz. A snapshot carries every player's
+  position, yaw, state, tagger/infected flags, tag counts and name, plus the phase, the clock,
+  the tagger and the tag count. A snapshot is 74 to 134 bytes in the tests.
+- **Interpolation.** Remote players are drawn 100 ms behind the newest snapshot, interpolated
+  between the two snapshots that bracket that time, with a shortest-arc yaw blend.
+- **Prediction and correction.** The client simulates its own player locally with the same
+  controller and eases 18% of the position error away per frame; anything over 2 m snaps.
+- **Sessions.** Hello/welcome handshake with a protocol version byte, rejection when the session
+  is full or the protocol differs, a 5 s timeout on both sides, a clean bye on leaving, a host
+  that keeps running when a client disappears, and a late joiner that gets a welcome plus an
+  immediate snapshot.
+
+## Proof: two separate processes on loopback
+
+`--nettest --host` and `--nettest --connect 127.0.0.1` run the same net code with a scripted
+input, so both sides can be compared frame for frame. Observed in the run shipped in the
+screenshots:
+
+| | host | client |
+|---|---|---|
+| join | `AHMED joined as id 1 (session now 1 humans)` | `joined as id 1` |
+| snapshots | 482 sent | 349 received at 18.8/s, 1394 B/s |
+| tag by the host | `tag 0 -> 1 at 1.62 m, sent to 1 clients` | `host tagged 0 -> 1 at 1.62 m`, own state TAGGED |
+| tag back | `tag 1 -> 0 at 1.38 m` | seen, own state back to NOT_TAGGED |
+| round start | `phase -> countdown`, then `phase -> playing` | countdown and clock on the HUD from the first snapshot |
+| round result | `round result sent to 1 peers`, results screen | same results screen, both placement lines |
+| disconnect | `AHMED disconnected`, `client left, 1 players remain, match keeps running` | left on purpose, session closed |
+| prediction error | - | average 0.161 m, max 4.243 m |
+
+The same pair was then run with the Windows build under wine: host `WINE joined as id 1`, client
+207 snapshots at 22.8/s and 1665 B/s, then `host left: host closing` handled on the client.
+Screenshots `wine-host-*` and `wine-client-*` are from that run.
+
+Late join was tested separately: a client started 4 s into a running round joined mid-play
+(`MIDROUND joined as id 1`), was tagged by the host at 1.64 m (`my state is now TAGGED`),
+received the round result and left cleanly. A second client joining a full session is refused
+with a REJECT, which is a self-test check.
+
+The screenshots in `screenshots/` are from both processes: `host-*` and `client-*`, including
+the tag moment on each side, the results screen on each side, and the host after the client left.
+
+## Checks
+
+**97 passed, 0 failed**: the 88 from phases 2 to 4 plus nine network checks - snapshot
+round-trip byte for byte, a truncated packet refused, a real loopback session where a client
+joins and receives snapshots, the host seeing exactly one human, remote interpolation returning
+a sample, a full session refusing a second client, and the host noticing a client leaving.
+
+## What is NOT verified, plainly
+
+- **Loopback only.** No test crossed a real network. There is no matchmaking, relay or lobby
+  service, and I did not build one.
+- **The RTT numbers are not representative.** They read 165 to 450 ms on loopback because the
+  software renderer runs the frame loop slowly and ENet's RTT is sampled from that loop. On real
+  hardware this number should be far lower; I cannot measure it here.
+- **Prediction error of 0.161 m average and 4.243 m maximum.** The maximum happens at a spawn or
+  a round transition, where the host moves everyone at once; the snap rule covers it, but a
+  smoother reconciliation (rewinding and replaying input) is not implemented.
+- **Remote players are interpolated, never re-simulated.** No lag compensation: a tag is judged
+  on the host's positions, so a client with high latency is judged on where the host thinks it is.
+- **Bots in a networked session run on the host only.** They are replicated like any other
+  player, which is fine, but nothing stops a host from filling the session with them.
+- **Still not on real Windows or the GT 210.** The Windows exe (ENet on ws2_32 and winmm) was
+  exercised under wine: a Windows host and a Windows client, two processes, joined on loopback,
+  207 snapshots at 22.8/s, 1665 B/s, and the client handled the host closing. That is wine, not
+  Windows, and not the GT 210, so the Windows path is exercised but not on real hardware.
+- **Scripted input.** Both sides were driven by the test script, not by two people with keyboards.

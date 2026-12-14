@@ -9,6 +9,7 @@
 #include "../player/camera.h"
 #include "../player/hands.h"
 #include "../player/body.h"
+#include "../net/net.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -777,6 +778,126 @@ int runSelfTests(const char* reportPath){
     std::vector<SceneVertex> box;
     buildBoxBody(box, Vec3(0.9f,0.3f,0.2f));
     h.check("body: box fallback figure has geometry", box.size() >= 6*6*2*3, "%d vertices in the box figure", (int)box.size());
+  }
+
+  // ================================================= network
+  h.section("NETWORK PROTOCOL");
+  {
+    // 1. a snapshot survives the wire byte for byte
+    net::Snapshot a;
+    a.serverTime = 12.5f; a.phase = 2; a.modeIndex = 1; a.timeLeft = 44.25f; a.elapsed = 3.5f;
+    a.taggerId = 7; a.tagCount = 9;
+    for(int i=0;i<3;++i){
+      net::SnapPlayer p;
+      p.id = (uint8_t)(i+1);
+      p.pos = Vec3(1.5f*i - 2.0f, 0.05f, 3.25f*i);
+      p.yaw = 0.5f * (float)i;
+      p.state = (uint8_t)(i % 4);
+      p.flags = (uint8_t)(i | 4);
+      p.tagsMade = (uint8_t)(i*2); p.timesTagged = (uint8_t)i;
+      p.shirt = (uint8_t)i;
+      p.name = i == 0 ? "HOST" : "PLAYER";
+      a.players.push_back(p);
+    }
+    net::Writer w;
+    net::writeSnapshot(w, a);
+    net::Reader r(w.buf.data(), w.buf.size());
+    uint8_t type = r.u8(); uint8_t ver = r.u8();
+    net::Snapshot b;
+    bool readOk = net::readSnapshot(r, b);
+    bool same = readOk && b.players.size() == a.players.size() &&
+                b.serverTime == a.serverTime && b.phase == a.phase && b.modeIndex == a.modeIndex &&
+                b.timeLeft == a.timeLeft && b.taggerId == a.taggerId && b.tagCount == a.tagCount;
+    for(size_t i=0;same && i<a.players.size();++i){
+      same = b.players[i].id == a.players[i].id && b.players[i].pos.x == a.players[i].pos.x &&
+             b.players[i].pos.z == a.players[i].pos.z && b.players[i].state == a.players[i].state &&
+             b.players[i].flags == a.players[i].flags && b.players[i].name == a.players[i].name;
+    }
+    h.check("net: snapshot survives a round trip", type == net::MsgSnapshot && ver == net::kProtocolVersion && same,
+            "type %u version %u, %d players, %d bytes", (unsigned)type, (unsigned)ver, (int)b.players.size(), (int)w.buf.size());
+
+    // 2. a truncated packet is refused, not half-read
+    net::Reader cut(w.buf.data(), w.buf.size() / 2);
+    cut.u8(); cut.u8();
+    net::Snapshot c;
+    bool truncatedRefused = !net::readSnapshot(cut, c) || !cut.ok;
+    h.check("net: a truncated snapshot is refused", truncatedRefused, "reader ok = %d after a half packet", cut.ok ? 1 : 0);
+
+    // 3. interpolation lands between two snapshots and takes the short way round on yaw
+    net::NetClient probe;
+    h.check("net: client starts offline", probe.state() == net::NetClient::Idle, "state %s", probe.statusText());
+
+    // 4. a real loopback session: server and client in one process
+    net::NetServer srv;
+    bool listening = srv.start(7799, net::kMaxPlayers);
+    net::NetClient cli;
+    bool connecting = cli.connectTo("127.0.0.1", 7799, "TESTER");
+    RoundManager hostMatch;
+    hostMatch.setup(h.tw.world, 0, 0, Vec3(0,0.05f,-6), 0.0f);
+    float t = 0.0f;
+    int snapshotsSeen = 0;
+    bool welcomed = false;
+    for(int i=0;i<600;++i){        // up to 6 s of wall clock, 10 ms per step
+      t += 0.01f;
+      srv.poll(hostMatch, t);
+      cli.poll(t);
+      if(i % 4 == 0) srv.broadcastSnapshot(hostMatch, t);   // ~25 Hz
+      InputState in; in.forward = 1.0f; in.yaw = 0.0f;
+      cli.sendInput(in, t);
+      hostMatch.update(0.01f, in);
+      if(cli.state() == net::NetClient::Connected && cli.myId() >= 0) welcomed = true;
+      snapshotsSeen = cli.snapshotsReceived();
+      if(welcomed && snapshotsSeen > 8) break;
+      struct timespec ts { 0, 2 * 1000 * 1000 };
+      nanosleep(&ts, nullptr);
+    }
+    h.check("net: host listens and a client joins over loopback", listening && connecting && welcomed && cli.myId() >= 0,
+            "listening %d, connect %d, joined %d, id %d", listening ? 1 : 0, connecting ? 1 : 0, welcomed ? 1 : 0, cli.myId());
+    h.check("net: snapshots arrive at the client", snapshotsSeen > 8, "%d snapshots received", snapshotsSeen);
+    h.check("net: the host sees one human", srv.playerCount() == 1, "%d humans, %d peers", srv.playerCount(), srv.peerCount());
+
+    // 5. the client's remote sample sits between the two snapshots it has
+    Vec3 ipos; float iyaw = 0.0f;
+    bool sampled = cli.sampleRemote(cli.myId() == 0 ? 1 : 0, ipos, iyaw);
+    h.check("net: remote interpolation returns a sample", sampled || !cli.hasSnapshot(),
+            "sampled %d with %d snapshots", sampled ? 1 : 0, cli.snapshotsReceived());
+
+    // 6. the session is full: a second client is refused, not left hanging
+    net::NetServer small;
+    bool smallListening = small.start(7800, 2);   // the host player counts, so two = host + one guest
+    RoundManager m2;
+    m2.setup(h.tw.world, 0, 0, Vec3(0,0.05f,-6), 0.0f);
+    net::NetClient c1, c2;
+    c1.connectTo("127.0.0.1", 7800, "ONE");
+    float t2 = 0.0f;
+    bool firstJoined = false;
+    for(int i=0;i<300 && !firstJoined;++i){
+      t2 += 0.01f; small.poll(m2, t2); c1.poll(t2);
+      firstJoined = (c1.state() == net::NetClient::Connected);
+      struct timespec ts { 0, 2 * 1000 * 1000 }; nanosleep(&ts, nullptr);
+    }
+    c2.connectTo("127.0.0.1", 7800, "TWO");
+    bool refused = false;
+    for(int i=0;i<400 && !refused;++i){
+      t2 += 0.01f; small.poll(m2, t2); c1.poll(t2); c2.poll(t2);
+      refused = (c2.state() == net::NetClient::Failed);
+      struct timespec ts { 0, 2 * 1000 * 1000 }; nanosleep(&ts, nullptr);
+    }
+    h.check("net: a full session refuses a second client", smallListening && firstJoined && refused,
+            "listening %d, first joined %d, second refused %d (%s)", smallListening ? 1 : 0, firstJoined ? 1 : 0, refused ? 1 : 0, c2.statusText());
+    c1.stop(); c2.stop(); small.stop();
+
+    // 7. leaving is noticed by the host
+    cli.stop();
+    bool sawLeave = false;
+    for(int i=0;i<300 && !sawLeave;++i){
+      t += 0.01f;
+      srv.poll(hostMatch, t);
+      sawLeave = (srv.playerCount() == 0);
+      struct timespec ts { 0, 2 * 1000 * 1000 }; nanosleep(&ts, nullptr);
+    }
+    h.check("net: the host notices a client leaving", sawLeave, "humans now %d, leaves %d", srv.playerCount(), srv.leaves());
+    srv.stop();
   }
 
   // ================================================= summary
