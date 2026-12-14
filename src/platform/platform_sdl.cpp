@@ -7,6 +7,7 @@ namespace tag {
 
 class SdlPlatform : public Platform {
 public:
+  bool buttonDown_ = false;
   bool init(const char* title, int w, int h, bool fullscreen) override {
     if(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_TIMER) != 0) return false;
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
@@ -34,7 +35,7 @@ public:
     memset(in.pressed, 0, sizeof(in.pressed));
     in.mouseDX = in.mouseDY = 0;
     in.resized = false;
-    in.clicked = false; in.wheelUp = false; in.wheelDown = false;
+    in.clicked = false; in.wheelUp = false; in.wheelDown = false; in.mouseDown = buttonDown_;
     in.textLen = 0; in.backspace = false;
     SDL_Event e;
     while(SDL_PollEvent(&e)){
@@ -42,7 +43,7 @@ public:
         case SDL_QUIT: return false;
         case SDL_MOUSEMOTION: in.mouseDX += (float)e.motion.xrel; in.mouseDY += (float)e.motion.yrel; in.mouseX = (float)e.motion.x; in.mouseY = (float)e.motion.y; break;
         case SDL_MOUSEBUTTONDOWN:
-          if(e.button.button == SDL_BUTTON_LEFT){ in.clicked = true; in.mouseX = (float)e.button.x; in.mouseY = (float)e.button.y; }
+          if(e.button.button == SDL_BUTTON_LEFT){ in.clicked = true; buttonDown_ = true; in.mouseX = (float)e.button.x; in.mouseY = (float)e.button.y; }
           break;
         case SDL_MOUSEWHEEL:
           if(e.wheel.y > 0) in.wheelUp = true; else if(e.wheel.y < 0) in.wheelDown = true;
@@ -90,6 +91,7 @@ public:
   void setMouseCapture(bool on) override { SDL_SetRelativeMouseMode(on ? SDL_TRUE : SDL_FALSE); SDL_ShowCursor(on ? SDL_DISABLE : SDL_ENABLE); }
   const char* name() const override { return "sdl2"; }
   void injectMouse(float x, float y, bool click) override;
+  void injectMouseButton(float x, float y, int kind) override;
   bool canInjectMouse() const override { return true; }
 
 private:
@@ -122,6 +124,18 @@ private:
   SDL_Window* win_=nullptr; SDL_GLContext ctx_=nullptr;
   int w_=1280,h_=720;
 };
+
+void SdlPlatform::injectMouseButton(float x, float y, int kind){
+  if(!win_) return;
+  SDL_WarpMouseInWindow(win_, (int)x, (int)y);
+  SDL_Event e; SDL_zero(e);
+  if(kind == 0){ e.type = SDL_MOUSEMOTION; e.motion.x = (int)x; e.motion.y = (int)y; }
+  else {
+    e.type = (kind == 1) ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP;
+    e.button.button = SDL_BUTTON_LEFT; e.button.x = (int)x; e.button.y = (int)y; e.button.clicks = 1;
+  }
+  SDL_PushEvent(&e);
+}
 
 void SdlPlatform::injectMouse(float x, float y, bool click){
   if(!win_) return;

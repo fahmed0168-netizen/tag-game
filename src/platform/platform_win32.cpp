@@ -22,6 +22,7 @@ static bool g_focus=true;
 static float g_mdx=0, g_mdy=0;
 static bool  g_mouseCaptured=false;
 static bool  g_clicked=false;
+static bool  g_mouseDown=false;
 static char  g_text[32]={};
 static int   g_textLen=0;
 static bool  g_backspace=false;
@@ -80,7 +81,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l){
       return 0;
     }
     case WM_LBUTTONDOWN: {
-      g_clicked = true;
+      g_clicked = true; g_mouseDown = true;
+      return 0;
+    }
+    case WM_LBUTTONUP: {
+      g_mouseDown = false;
       return 0;
     }
     case WM_MOUSEMOVE: {
@@ -188,6 +193,7 @@ public:
     }
     in.mouseDX = g_mdx; in.mouseDY = g_mdy;
     in.clicked = g_clicked;
+    in.mouseDown = g_mouseDown;
     in.textLen = g_textLen;
     for(int i=0;i<g_textLen;++i) in.text[i] = g_text[i];
     in.backspace = g_backspace;

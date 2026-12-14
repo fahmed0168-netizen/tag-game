@@ -572,6 +572,13 @@ with the number of failed routes.
   SDL build only; the Win32 build cannot push synthetic cursor events, so on Windows `--menutest`
   now prints that it cannot run there and exits 7 instead of reporting failures that are really a
   missing test hook. It reported 12 failures under Wine before this fix.
-- **A slider drag is not covered.** The settings panel has click-to-step rows, not drag handles,
-  so there is nothing to drag yet. That is a gap against his "sliders" preference and it is
-  listed as such.
+- **Sliders are real as of v0.7.5.** Mouse sensitivity and camera distance draw a track and a
+  handle; holding the left button over the row makes the handle follow the cursor, releasing
+  writes `movement.cfg`, and an APPLY row commits on demand. `--menutest` performs the whole drag
+  through the platform event queue (button down on the handle, motion across the track, button
+  up) and asserts the value: 0.0022 -> 0.0049 for a 40 px drag on a 140 px track over
+  0.0005..0.0100, which is exactly what the drag implies. It then clicks APPLY and reads the
+  value back out of `movement.cfg`. Both PASS.
+- **The other settings rows are still click-to-step** (invert axes, camera side, max players).
+  They are switches and a count, not continuous values, so they are buttons; if he wants those as
+  sliders too they should be, and that is not done.

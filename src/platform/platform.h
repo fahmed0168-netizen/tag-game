@@ -20,6 +20,7 @@ struct RawInput {
   // menus need a cursor and a click; the match needs the mouse captured for looking
   float mouseX = 0.0f, mouseY = 0.0f;
   bool clicked = false;
+  bool mouseDown = false;        // left button held this frame, for dragging a slider
   bool wheelUp = false, wheelDown = false;
   char text[32] = {};        // characters typed this frame, for the room code field
   int  textLen = 0;
@@ -45,6 +46,8 @@ public:
   // Whether this platform build can push synthetic cursor events at all. The menu mouse test
   // refuses to report anything when it cannot, instead of failing or passing for the wrong reason.
   virtual bool canInjectMouse() const { return false; }
+  // kind: 0 move, 1 button down, 2 button up. Used by the menu drag test.
+  virtual void injectMouseButton(float x, float y, int kind){ (void)x; (void)y; (void)kind; }
 };
 
 Platform* createPlatform();

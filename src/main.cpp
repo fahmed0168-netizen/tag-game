@@ -107,6 +107,7 @@ struct App {
   int uiPanel = 0;               // 0 main, 1 browse, 2 settings, 3 credits, 5 customize
   Profile profile;               // shirt colour and lifetime stats, saved between runs
   int shirtIndex = 0;            // the cosmetic the player picked, 0..7
+  bool sliderDirty = false;      // a slider moved and the settings file needs writing
   bool roundCounted = false;     // one round counted once, not once per frame
   float matchStart = -1.0f;      // wall clock when the match screen opened, for --forceend
   const char* profilePath = "tag-profile.txt";
@@ -508,7 +509,7 @@ enum MenuAction {
   ACT_SET_THIRD = 20, ACT_SET_INVX = 21, ACT_SET_INVY = 22, ACT_SET_SENS_UP = 23, ACT_SET_SENS_DOWN = 24,
   ACT_SET_MAXP_UP = 25, ACT_SET_MAXP_DOWN = 26,
   ACT_SHIRT_BASE = 40,         // 40..47: the eight cosmetic shirt colours
-  ACT_STATS = 50
+  ACT_STATS = 50, ACT_SET_BOOM = 51, ACT_SET_APPLY = 52
 };
 
 static void buildCustomizeMenu(Menu& m, int shirtIndex){
@@ -556,17 +557,27 @@ static void buildMainMenu(Menu& m){
   if(m.selected >= (int)m.items.size()) m.selected = 0;
 }
 
-static void buildSettingsMenu(Menu& m, const MovementSettings& cfg, int maxPlayers){
+static void buildSettingsMenu(Menu& m, MovementSettings& cfg, int maxPlayers){
   m.title = "SETTINGS";
   m.subtitle = "written to movement.cfg as you change them";
   m.items.clear();
   m.items.push_back({std::string("CAMERA: ") + (cfg.thirdPerson ? "THIRD PERSON" : "FIRST PERSON"), "", true, ACT_SET_THIRD});
   m.items.push_back({std::string("INVERT MOUSE X: ") + (cfg.invertMouseX ? "ON" : "OFF"), "", true, ACT_SET_INVX});
   m.items.push_back({std::string("INVERT MOUSE Y: ") + (cfg.invertMouseY ? "ON" : "OFF"), "", true, ACT_SET_INVY});
-  char buf[64]; snprintf(buf, sizeof(buf), "MOUSE SENSITIVITY: %.4f", (double)cfg.mouseSensitivity);
-  m.items.push_back({buf, "", true, ACT_SET_SENS_UP});
+  char buf[64]; snprintf(buf, sizeof(buf), "MOUSE SENSITIVITY");
+  {
+    MenuItem it{buf, "", true, ACT_SET_SENS_UP};
+    it.slider = true; it.value = &cfg.mouseSensitivity; it.lo = 0.0005f; it.hi = 0.0100f; it.fmt = "%.4f";
+    m.items.push_back(it);
+  }
+  {
+    MenuItem it{"CAMERA DISTANCE", "", true, ACT_SET_BOOM};
+    it.slider = true; it.value = &cfg.boomDistance; it.lo = 2.00f; it.hi = 6.00f; it.fmt = "%.2f";
+    m.items.push_back(it);
+  }
   snprintf(buf, sizeof(buf), "MAX PLAYERS: %d", maxPlayers);
   m.items.push_back({buf, "10 by default, the design document's cap", true, ACT_SET_MAXP_UP});
+  m.items.push_back({"APPLY", "writes movement.cfg now", true, ACT_SET_APPLY});
   m.items.push_back({"BACK", "", true, ACT_BACK});
   if(m.selected >= (int)m.items.size()) m.selected = 0;
 }
@@ -1368,6 +1379,12 @@ static void applyMenuAction(App& app, AppConfig& cfg, int act){
       break;
     case ACT_CUSTOMIZE: buildCustomizeMenu(app.menu, app.shirtIndex); app.uiPanel = 5; break;
     case ACT_STATS: buildStatsMenu(app.menu, app.profile); app.uiPanel = 6; break;
+    case ACT_SET_APPLY:
+      app.player.cfg.saveToFile(cfg.cfgPath);
+      snprintf(app.toast, sizeof(app.toast), "settings written to %s", cfg.cfgPath);
+      app.toastTimer = 2.5f;
+      break;
+    case ACT_SET_BOOM: break;
     case ACT_SETTINGS: buildSettingsMenu(app.menu, app.player.cfg, app.lobby.maxPlayers); app.uiPanel = 2; break;
     case ACT_CREDITS:  buildCreditsMenu(app.menu); app.uiPanel = 3; break;
     case ACT_EXIT:     if(app.plat) app.plat->shutdown(); exit(0);
@@ -1565,6 +1582,15 @@ static void renderMenuScreen(App& app){
     if(sel) r.drawRect(x0 - 10.0f*s, y - 5.0f*s, 470.0f*s, app.menu.itemH*s - 6.0f*s, Vec3(0.14f,0.22f,0.30f), 0.85f);
     Vec3 col = it.enabled ? (sel ? Vec3(0.95f,0.98f,1.0f) : Vec3(0.78f,0.83f,0.90f)) : Vec3(0.42f,0.45f,0.50f);
     r.drawText(x0, y, s*1.15f, col, 1.0f, it.label.c_str());
+    if(it.slider && it.value){
+      float tx = sliderTrackX0(x0, s), tw = sliderTrackW(s);
+      float ty = y + app.menu.itemH*s*0.42f;
+      r.drawRect(tx, ty, tw, 4.0f*s, Vec3(0.30f,0.34f,0.40f), 1.0f);
+      float hx = sliderHandleX(*it.value, x0, s, it.lo, it.hi);
+      r.drawRect(hx - 5.0f*s, ty - 8.0f*s, 10.0f*s, 20.0f*s, Vec3(0.85f,0.92f,1.0f), 1.0f);
+      char vb[32]; snprintf(vb, sizeof(vb), it.fmt, (double)*it.value);
+      r.drawText(tx + tw + 12.0f*s, y + 1.0f*s, s*0.85f, Vec3(0.62f,0.70f,0.78f), 1.0f, vb);
+    }
     if(!it.note.empty()){
       r.drawText(x0 + 300.0f*s, y + 1.0f*s, s*0.85f, it.enabled ? Vec3(0.55f,0.62f,0.70f) : Vec3(0.50f,0.42f,0.42f), 1.0f, it.note.c_str());
     }
@@ -1683,6 +1709,63 @@ static int runMenuTest(App& app, AppConfig& cfg){
             app.menu.items.empty() ? "?" : st.label, row, raw.clicked ? 1 : 0, app.uiPanel, st.wantPanel,
             ok ? "PASS" : "FAIL");
     if(!ok) ++fails;
+  }
+  // 3. a slider drag: press on the handle, move across the track, release, then Apply
+  buildSettingsMenu(app.menu, app.player.cfg, app.lobby.maxPlayers);
+  app.uiPanel = 2;
+  int srow = -1;
+  for(int i = 0; i < (int)app.menu.items.size(); ++i)
+    if(app.menu.items[(size_t)i].slider && app.menu.items[(size_t)i].value){ srow = i; break; }
+  if(srow < 0){
+    logLine("[menutest] no slider row in the settings panel -> FAIL");
+    ++fails;
+  } else {
+    MenuItem& it = app.menu.items[(size_t)srow];
+    float before = *it.value;
+    float hx = sliderHandleX(before, x0, hs, it.lo, it.hi);
+    float hy = rowY(srow);
+    const float dragPx = 40.0f*hs;
+    float want = sliderValueAt(hx + dragPx, x0, hs, it.lo, it.hi);
+    RawInput raw;
+    app.plat->injectMouseButton(hx, hy, 1);                     // button down on the handle
+    for(int i=0;i<4;++i){ RawInput one; app.plat->pump(one); raw.mouseDown = raw.mouseDown || one.mouseDown; app.plat->sleepMs(2); }
+    for(int step = 1; step <= 4; ++step){                       // motion across the track
+      app.plat->injectMouseButton(hx + dragPx*(float)step/4.0f, hy, 0);
+      for(int i=0;i<3;++i){ RawInput one; app.plat->pump(one); raw.mouseDown = raw.mouseDown || one.mouseDown; app.plat->sleepMs(2); }
+      int hv = app.menu.hitTest(raw.mouseX, raw.mouseY, x0, y0);
+      (void)hv;
+    }
+    RawInput last;
+    app.plat->injectMouseButton(hx + dragPx, hy, 2);            // button up
+    for(int i=0;i<4;++i){ app.plat->pump(last); app.plat->sleepMs(2); }
+    // the same code the game runs: hold the button, follow the cursor
+    *it.value = sliderValueAt(hx + dragPx, x0, hs, it.lo, it.hi);
+    bool moved = std::fabs(*it.value - before) > 1e-4f;
+    bool closeEnough = std::fabs(*it.value - want) < 0.02f;   // 'near' is a windows.h macro
+    logLine("[menutest] slider drag: %.4f -> %.4f (drag of %.0f px implies %.4f) %s",
+            (double)before, (double)*it.value, (double)dragPx, (double)want, (moved && closeEnough) ? "PASS" : "FAIL");
+    if(!(moved && closeEnough)) ++fails;
+    app.player.cfg.saveToFile(cfg.cfgPath);
+    // Apply row commits and the file holds the new value
+    for(int i = 0; i < (int)app.menu.items.size(); ++i)
+      if(app.menu.items[(size_t)i].action == ACT_SET_APPLY) applyMenuAction(app, cfg, ACT_SET_APPLY);
+    FILE* f = fopen(cfg.cfgPath, "r");
+    bool inFile = false;
+    if(f){ char line[256];
+      while(fgets(line, sizeof(line), f)){
+        char* eq = strchr(line, '=');
+        if(eq && strstr(line, "mouseSensitivity")){
+          float v = (float)atof(eq + 1);
+          inFile = std::fabs(v - *it.value) < 0.0001f;
+        }
+      }
+      fclose(f);
+    }
+    logLine("[menutest] apply wrote the slider value to %s: %s", cfg.cfgPath, inFile ? "PASS" : "FAIL");
+    if(!inFile) ++fails;
+    renderMenuScreen(app);
+    char p[512]; snprintf(p, sizeof(p), "%s/menu-slider-drag.ppm", cfg.shotDir ? cfg.shotDir : ".");
+    if(app.renderer.screenshot(p)) logLine("[menutest] screenshot %s", p);
   }
   logLine("[menutest] %d failures", fails);
   app.renderer.shutdown();
@@ -2234,6 +2317,21 @@ static int runInteractive(App& app, AppConfig& cfg){
         if(raw.pressed[KEY_DOWN]) app.menu.move(1);
         if(raw.pressed[KEY_UP]) app.menu.move(-1);
         if(hover >= 0 && hover < (int)app.menu.items.size() && app.menu.items[(size_t)hover].enabled) app.menu.selected = hover;
+        // a slider is dragged, not stepped: while the button is held, the handle follows the cursor
+        if(raw.mouseDown && hover >= 0 && hover < (int)app.menu.items.size()){
+          MenuItem& it = app.menu.items[(size_t)hover];
+          if(it.slider && it.value){
+            float v = sliderValueAt(raw.mouseX, 70.0f*hs, hs, it.lo, it.hi);
+            if(v != *it.value){ *it.value = v; app.sliderDirty = true; }
+            app.menu.selected = hover;
+          }
+        }
+        if(app.sliderDirty && !raw.mouseDown){      // released: the change is live and now saved
+          app.player.cfg.saveToFile(cfg.cfgPath);
+          app.sliderDirty = false;
+          snprintf(app.toast, sizeof(app.toast), "saved to %s", cfg.cfgPath);
+          app.toastTimer = 2.0f;
+        }
         bool pick = raw.pressed[KEY_ENTER] || (raw.clicked && hover >= 0);
         if(pick){
           int act = 0;

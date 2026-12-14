@@ -65,6 +65,9 @@ Visual C++ redistributable.
 | V | switch first / third person camera |
 | 1 2 3 4 | pick mode: classic tag, infection, freeze tag, last standing |
 | P | pick a map (in the lobby: the host changes it for the room) |
+
+In SETTINGS, mouse sensitivity and camera distance are sliders: drag the handle with the mouse,
+the value follows, and APPLY (or releasing the handle) writes `movement.cfg`.
 | B | add a bot (up to 7) |
 | N | remove a bot |
 | R | restart the round |
