@@ -250,6 +250,7 @@ void Renderer::beginScene(const Mat4& view,const Mat4& proj,Vec3 camPos,Vec3 sun
 }
 
 void Renderer::drawMesh(const Mesh& m,const Mat4& model){
+  ++drawCalls_;
   if(!m.vao||!m.count) return;
   glUseProgram(sceneProg_);
   glUniformMatrix4fv(suModel_,1,GL_FALSE,model.m);

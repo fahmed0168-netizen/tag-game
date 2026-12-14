@@ -39,6 +39,9 @@ public:
   virtual void sleepMs(int ms) = 0;
   virtual void setMouseCapture(bool on) = 0;
   virtual const char* name() const = 0;
+  // Test hook: push a real cursor move / left click into the platform event queue, so the menu is
+  // driven through the same path a person's mouse takes.
+  virtual void injectMouse(float x, float y, bool click){ (void)x; (void)y; (void)click; }
 };
 
 Platform* createPlatform();

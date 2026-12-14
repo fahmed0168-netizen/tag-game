@@ -23,6 +23,9 @@ public:
 
   void beginScene(const Mat4& view, const Mat4& proj, Vec3 camPos, Vec3 sunDir, Vec3 fogColor, float fogDensity);
   void drawMesh(const Mesh& m, const Mat4& model);
+  // draw calls issued since the last beginScene(): what a profiling pass reports
+  int drawCalls() const { return drawCalls_; }
+  void resetDrawCalls(){ drawCalls_ = 0; }
   void endScene();
 
   void beginHud();
@@ -62,6 +65,7 @@ private:
   GLint huProj_=0, huUseTex_=0, huTex_=0;
   int w_=1280, h_=720;
   float hudScale_=1.0f;
+  int drawCalls_=0;
   std::vector<HudVertex> hudVerts_;
   std::vector<HudVertex> hudRects_;
   std::vector<SceneVertex> lineVerts_;

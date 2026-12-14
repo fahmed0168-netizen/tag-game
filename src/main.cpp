@@ -59,6 +59,7 @@ struct AppConfig {
   bool reach = false;           // walk every route of every map with the real controller
   int  shirtOverride = -1;      // --shirt N: set and save the cosmetic, exactly as the menu does
   float forceEnd = 0.0f;        // --forceend N: end the round after N seconds, for the stats test
+  bool menuTest = false;        // --menutest: drive the menu with synthetic mouse events
   bool uiShot = false;          // render the menu and the lobby headlessly and quit
   bool skipMenu = false;         // --match: straight into a match, the way the earlier builds started
   const char* roomName = "MY ROOM";
@@ -1613,6 +1614,76 @@ static void renderLobbyScreen(App& app){
 }
 
 // Render the menu and the lobby headlessly, so the UI can be looked at without a desk.
+// Drives the main menu the way a person does: a cursor position and a left click pushed into the
+// platform's event queue, then the same selection and activation code the game uses.
+static int runMenuTest(App& app, AppConfig& cfg){
+  buildMainMenu(app.menu);
+  app.uiPanel = 0;
+  app.screen = Screen::MainMenu;
+  float hs = app.renderer.hudScale();
+  float x0 = 70.0f*hs, y0 = 96.0f*hs;
+  int fails = 0;
+  auto rowY = [&](int i){ return y0 + (float)i * app.menu.itemH * hs + app.menu.itemH*hs*0.4f; };
+  auto pumpOnce = [&](float mx, float my, bool click, RawInput& raw){
+    app.plat->injectMouse(mx, my, click);
+    bool sawClick = false;
+    for(int i=0;i<6;++i){
+      RawInput one;
+      if(!app.plat->pump(one)) break;
+      if(one.clicked) sawClick = true;
+      raw.mouseX = one.mouseX; raw.mouseY = one.mouseY;
+      app.plat->sleepMs(2);
+    }
+    raw.clicked = sawClick;   // pump() clears it every frame, so it is collected across the frames
+  };
+  // 1. hover every row in turn and check the highlight follows the cursor
+  for(int i = 0; i < (int)app.menu.items.size(); ++i){
+    RawInput raw;
+    pumpOnce(x0 + 40.0f*hs, rowY(i), false, raw);
+    int hover = app.menu.hitTest(raw.mouseX, raw.mouseY, x0, y0);
+    if(app.menu.items[(size_t)i].enabled && hover >= 0) app.menu.selected = hover;
+    bool ok = (hover == i) && (app.menu.selected == i);
+    logLine("[menutest] hover row %d (%s): hitTest %d, selected %d, cursor %.0f,%.0f -> %s",
+            i, app.menu.items[(size_t)i].label.c_str(), hover, app.menu.selected,
+            (double)raw.mouseX, (double)raw.mouseY, ok ? "PASS" : "FAIL");
+    if(!ok) ++fails;
+    // and a screenshot of the highlight sitting on this row
+    if(i == 1){
+      renderMenuScreen(app);
+      char p[512]; snprintf(p, sizeof(p), "%s/menu-hover.ppm", cfg.shotDir ? cfg.shotDir : ".");
+      if(app.renderer.screenshot(p)) logLine("[menutest] screenshot %s", p);
+    }
+  }
+  // 2. click through the panels and back
+  struct Step { const char* label; int wantPanel; };
+  const Step steps[] = { {"SETTINGS", 2}, {"BACK", 0}, {"CUSTOMIZE", 5}, {"BACK", 0} };
+  for(const Step& st : steps){
+    int row = -1;
+    // find the row with this label, so the test does not depend on menu order
+    for(int i = 0; i < (int)app.menu.items.size(); ++i){
+      if(app.menu.items[(size_t)i].label == st.label){ row = i; break; }
+    }
+    if(row < 0){   // BACK is always the last row of a panel
+      row = (int)app.menu.items.size() - 1;
+    }
+    RawInput raw;
+    pumpOnce(x0 + 40.0f*hs, rowY(row), true, raw);
+    int hover = app.menu.hitTest(raw.mouseX, raw.mouseY, x0, y0);
+    if(raw.clicked && hover >= 0 && app.menu.items[(size_t)hover].enabled){
+      applyMenuAction(app, cfg, app.menu.items[(size_t)hover].action);
+    }
+    bool ok = (app.uiPanel == st.wantPanel);
+    logLine("[menutest] click '%s' at row %d: clicked %d, panel now %d (wanted %d) -> %s",
+            app.menu.items.empty() ? "?" : st.label, row, raw.clicked ? 1 : 0, app.uiPanel, st.wantPanel,
+            ok ? "PASS" : "FAIL");
+    if(!ok) ++fails;
+  }
+  logLine("[menutest] %d failures", fails);
+  app.renderer.shutdown();
+  app.plat->shutdown();
+  return fails;
+}
+
 static int runUiShot(App& app, AppConfig& cfg){
   auto shot = [&](const char* name){
     char p[512]; snprintf(p, sizeof(p), "%s/%s.ppm", cfg.shotDir ? cfg.shotDir : ".", name);
@@ -1980,6 +2051,7 @@ static int runInteractive(App& app, AppConfig& cfg){
     logLine("[net] interactive %s on port %d", app.netMode == net::NetMode::Host ? "host" : "client", cfg.netPort);
   }
 
+  if(cfg.menuTest) return runMenuTest(app, cfg);
   if(cfg.uiShot) return runUiShot(app, cfg);
 
   if(cfg.discover){
@@ -2408,6 +2480,7 @@ int runApp(int argc, char** argv){
     else if(!strcmp(argv[i],"--reach")) cfg.reach = true;
     else if(!strcmp(argv[i],"--shirt") && i+1<argc) cfg.shirtOverride = atoi(argv[++i]);
     else if(!strcmp(argv[i],"--forceend") && i+1<argc) cfg.forceEnd = (float)atof(argv[++i]);
+    else if(!strcmp(argv[i],"--menutest")) cfg.menuTest = true;
     else if(!strcmp(argv[i],"--bots") && i+1<argc) cfg.botCount = atoi(argv[++i]);
     else if(!strcmp(argv[i],"--smoke") && i+1<argc) cfg.smokeSeconds = (float)atof(argv[++i]);
     else if(!strcmp(argv[i],"--smoke-third")) cfg.smokeThird = true;

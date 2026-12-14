@@ -89,6 +89,7 @@ public:
   void sleepMs(int ms) override { SDL_Delay(ms); }
   void setMouseCapture(bool on) override { SDL_SetRelativeMouseMode(on ? SDL_TRUE : SDL_FALSE); SDL_ShowCursor(on ? SDL_DISABLE : SDL_ENABLE); }
   const char* name() const override { return "sdl2"; }
+  void injectMouse(float x, float y, bool click) override;
 
 private:
   static int mapKey(SDL_Scancode sc){
@@ -120,6 +121,26 @@ private:
   SDL_Window* win_=nullptr; SDL_GLContext ctx_=nullptr;
   int w_=1280,h_=720;
 };
+
+void SdlPlatform::injectMouse(float x, float y, bool click){
+  if(!win_) return;
+  SDL_WarpMouseInWindow(win_, (int)x, (int)y);
+  SDL_Event e;
+  SDL_zero(e);
+  e.type = SDL_MOUSEMOTION; e.motion.x = (int)x; e.motion.y = (int)y;
+  e.motion.xrel = 0; e.motion.yrel = 0; e.motion.state = 0;
+  SDL_PushEvent(&e);
+  if(click){
+    SDL_Event d; SDL_zero(d);
+    d.type = SDL_MOUSEBUTTONDOWN; d.button.button = SDL_BUTTON_LEFT;
+    d.button.x = (int)x; d.button.y = (int)y; d.button.clicks = 1;
+    SDL_PushEvent(&d);
+    SDL_Event u; SDL_zero(u);
+    u.type = SDL_MOUSEBUTTONUP; u.button.button = SDL_BUTTON_LEFT;
+    u.button.x = (int)x; u.button.y = (int)y; u.button.clicks = 1;
+    SDL_PushEvent(&u);
+  }
+}
 
 Platform* createPlatform(){ return new SdlPlatform(); }
 

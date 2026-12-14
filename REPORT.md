@@ -561,7 +561,13 @@ with the number of failed routes.
 - **Progression and stats**: not implemented.
 - **Animation**: player bodies already animate legs and arms from the distance covered and the
   movement state; nothing beyond that has been added in this phase.
-- **Menu mouse input is implemented but not driven by a real mouse here.** Hover and click read
-  the cursor and mouse button, and the click path is the same one the keyboard uses, but every
-  test on this machine drove the menus from the keyboard. A person with a mouse is the missing
-  check.
+- **Menu mouse input is now driven by synthetic cursor events (v0.7.3).** `--menutest` pushes a
+  cursor move and a left click into the platform's own event queue (`SDL_WarpMouseInWindow` plus
+  `SDL_PushEvent` of motion, button down and button up) and then runs the same selection and
+  activation code the game runs. Result: hover checked on all ten main-menu rows and the
+  highlight followed the cursor every time, and four clicks passed (Settings opens, Back returns
+  to the main menu, Customize opens, Back returns). `screenshots/menu-hover.png` is the highlight
+  sitting on QUICK MATCH with the cursor at that row.
+- **A slider drag is not covered.** The settings panel has click-to-step rows, not drag handles,
+  so there is nothing to drag yet. That is a gap against his "sliders" preference and it is
+  listed as such.
