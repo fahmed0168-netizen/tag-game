@@ -10,7 +10,7 @@ cosmetics, audio and networking come later.
 
 ## Download
 
-Grab `TAG-GAME-v0.2.0-win64.zip` from the [latest release](../../releases/latest),
+Grab `TAG-GAME-v0.2.1-win64.zip` from the [latest release](../../releases/latest),
 unzip it anywhere and run `TAG-GAME.exe`. No installer, no runtime, no .NET, no
 Visual C++ redistributable.
 
@@ -31,6 +31,12 @@ Visual C++ redistributable.
 | F5 | reload `movement.cfg` |
 | F12 | screenshot |
 | Esc | quit |
+
+## Input
+
+Strafe and horizontal look were fixed in v0.2.1 (D strafed left and the mouse turned left).
+Either mouse axis can be flipped in `movement.cfg` with `invertMouseX` / `invertMouseY`;
+press F5 in game to reload.
 
 ## Movement
 
@@ -72,7 +78,7 @@ the real test course at the fixed 120 Hz timestep:
 TAG-GAME.exe --selftest
 ```
 
-41 checks, covering acceleration, friction, jumping, coyote time, jump buffering, air
+50 checks, covering acceleration, friction, jumping, coyote time, jump buffering, air
 control, wall jumping, wall climbing, ledge grabbing, sliding, vaulting, slopes and the hand
 system. See [REPORT.md](REPORT.md) for the measured numbers and for what is not verified.
 
@@ -81,3 +87,4 @@ system. See [REPORT.md](REPORT.md) for the measured numbers and for what is not 
 ![walking the course](screenshots/03-walk-accel.png)
 ![ledge grab](screenshots/17-ledge-grab.png)
 ![vaulting](screenshots/23-vault.png)
+![looking right](screenshots/29-look-mouse-right.png)

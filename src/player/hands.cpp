@@ -9,7 +9,7 @@ void HandController::update(float dt, const MovementController& player, const Ca
   Vec3 eye = cam.eye;
   Vec3 f = cam.forward();
   Vec3 r = cam.right();
-  Vec3 up = f.cross(r).norm();
+  Vec3 up(0.0f, 1.0f, 0.0f);
 
   float sway = std::sin(bobPhase) * 0.012f;
   float bob  = std::cos(bobPhase * 2.0f) * 0.010f;

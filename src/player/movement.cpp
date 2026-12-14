@@ -30,7 +30,7 @@ const char* moveStateName(MoveState s){
   X(stepHeight) X(ledgeGrabMinRel) X(ledgeGrabMaxRel) X(ledgeGrabMaxRise) X(vaultMinHeight) X(vaultMaxHeight) \
   X(vaultDuration) X(vaultArcHeight) X(vaultMinSpeed)
 
-#define TAG_SETTINGS_BOOLS(X) X(handPropulsion)
+#define TAG_SETTINGS_BOOLS(X) X(handPropulsion) X(invertMouseX) X(invertMouseY)
 
 bool MovementSettings::loadFromFile(const char* path){
   FILE* f = fopen(path, "r");
@@ -114,7 +114,7 @@ void MovementController::detectWalls(const CollisionWorld& world, const InputSta
   wall = WallInfo();
   float best = cfg.wallDetectionDistance;
   Vec3 fwd(std::sin(in.yaw),0,std::cos(in.yaw));
-  Vec3 right(std::cos(in.yaw),0,-std::sin(in.yaw));
+  Vec3 right(-std::cos(in.yaw),0,std::sin(in.yaw));
   Vec3 dirs[4] = { fwd, fwd*-1.0f, right, right*-1.0f };
   float heights[2] = { pos.y + height*0.42f, pos.y + height*0.80f };
   for(int h=0;h<2;h++){
@@ -235,7 +235,7 @@ void MovementController::updateSlide(const InputState& in, const CollisionWorld&
   // a little steering while sliding, but nowhere near full control
   {
     Vec3 fwd(std::sin(in.yaw),0,std::cos(in.yaw));
-    Vec3 right(std::cos(in.yaw),0,-std::sin(in.yaw));
+    Vec3 right(-std::cos(in.yaw),0,std::sin(in.yaw));
     Vec3 wish = fwd*in.forward + right*in.strafe;
     if(wish.len() > 0.1f) accelerateToward(wish.norm(), cfg.maximumGroundSpeed*0.35f, cfg.groundAcceleration*0.45f, dt);
   }
@@ -472,7 +472,7 @@ void MovementController::step(const InputState& in, const CollisionWorld& world,
 
     // ---- wish direction & horizontal acceleration ----
     Vec3 fwd(std::sin(in.yaw),0,std::cos(in.yaw));
-    Vec3 right(std::cos(in.yaw),0,-std::sin(in.yaw));
+    Vec3 right(-std::cos(in.yaw),0,std::sin(in.yaw));
     Vec3 wish = fwd*in.forward + right*in.strafe;
     float wishLen = wish.len();
     if(wishLen > 1.0f){ wish = wish / wishLen; wishLen = 1.0f; }

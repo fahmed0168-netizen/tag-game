@@ -57,7 +57,7 @@ static void drawArms(App& app, std::vector<SceneVertex>& out){
   Vec3 eye = app.cam.eye;
   Vec3 f = app.cam.forward();
   Vec3 r = app.cam.right();
-  Vec3 up = f.cross(r).norm();
+  Vec3 up(0.0f, 1.0f, 0.0f);
   float bob = std::sin(app.cam.yaw*0.0f);
   (void)bob;
   for(int i=0;i<2;i++){
@@ -106,6 +106,10 @@ static void drawHud(App& app){
 
   snprintf(buf, sizeof(buf), "JUMP %d  WALLJUMP %d  LEDGE %d  VAULT %d  SLIDE %d  LAND %d",
            p.tel.jumps, p.tel.wallJumps, p.tel.ledgeGrabs, p.tel.vaults, p.tel.slides, p.tel.landings);
+  r.drawText(x, y, s, dim, 1.0f, buf); y += lineH;
+
+  snprintf(buf, sizeof(buf), "POS %6.2f %6.2f   YAW %7.2f  PITCH %6.2f  INV X %s Y %s", (double)p.pos.x, (double)p.pos.z, (double)deg(app.cam.yaw), (double)deg(app.cam.pitch),
+           app.player.cfg.invertMouseX?"ON":"off", app.player.cfg.invertMouseY?"ON":"off");
   r.drawText(x, y, s, dim, 1.0f, buf); y += lineH;
 
   snprintf(buf, sizeof(buf), "HANDS %s/%s   FPS %5.1f   %dx%d", app.hands.hands[0].contact?"CONTACT":"free",
@@ -231,6 +235,40 @@ struct DemoRunner {
             app.player.tel.wallJumps, app.player.tel.ledgeGrabs, app.player.tel.vaults, app.player.tel.slides);
   }
 
+  void runLookTest(){
+    // first-person shots so the view direction itself is the evidence
+    bool chase = app.chaseCam;
+    bool dbg = app.showDebug;
+    app.chaseCam = false;
+    app.showDebug = false;      // no capsule wireframe in first-person shots
+    app.player.spawn(Vec3(0,0.05f,-6));
+    app.cam.reset(app.player.eyePos(), 0.0f);
+    app.cam.invertMouseX = app.player.cfg.invertMouseX;
+    app.cam.invertMouseY = app.player.cfg.invertMouseY;
+    InputState idle; idle.yaw = 0.0f;
+    for(int i=0;i<20;i++) app.player.step(idle, app.tw.world, FIXED_DT);
+    app.cam.update(FIXED_DT, app.player, app.tw.world);
+    app.hands.update(FIXED_DT, app.player, app.cam, app.tw.world, idle, 0.0f);
+    auto shot=[&](const char* name){
+      std::vector<SceneVertex> arms;
+      drawArms(app, arms);
+      renderFrame(app, arms);
+      capture(name);
+      logLine("[demo] look test '%s': yaw %.2f deg, pitch %.2f deg", name, (double)deg(app.cam.yaw), (double)deg(app.cam.pitch));
+    };
+    shot("look-forward");
+    app.cam.addMouse(300.0f, 0.0f);      // a mouse moving right
+    app.cam.update(FIXED_DT, app.player, app.tw.world);
+    app.hands.update(FIXED_DT, app.player, app.cam, app.tw.world, idle, 0.0f);
+    shot("look-mouse-right");
+    app.cam.addMouse(0.0f, -160.0f);     // a mouse moving up
+    app.cam.update(FIXED_DT, app.player, app.tw.world);
+    app.hands.update(FIXED_DT, app.player, app.cam, app.tw.world, idle, 0.0f);
+    shot("look-mouse-up");
+    app.chaseCam = chase;
+    app.showDebug = dbg;
+  }
+
   void runAll(){
     // 1. acceleration + friction on flat ground
     run("walk-accel", Vec3(0,0.05f,-6), 0.0f, 2.2f, [](float t, InputState& in){
@@ -283,6 +321,14 @@ struct DemoRunner {
     run("hands", Vec3(0.0f,0.05f,29.0f), 0.0f, 1.4f, [](float t, InputState& in){
       in.forward = 1.0f;
     }, {1.2f});
+
+    // 10. strafe right in world space: two frames, position is on the HUD
+    run("strafe-right", Vec3(0,0.05f,-6.0f), 0.0f, 0.40f, [](float, InputState& in){
+      in.strafe = 1.0f;   // D
+    }, {0.02f, 0.38f});
+
+    // 11. look axes, first person
+    runLookTest();
   }
 };
 
@@ -340,6 +386,8 @@ static int runInteractive(App& app, AppConfig& cfg){
       app.renderer.screenshot(file);
       logLine("[app] screenshot %s", file);
     }
+    app.cam.invertMouseX = app.player.cfg.invertMouseX;
+    app.cam.invertMouseY = app.player.cfg.invertMouseY;
     if(raw.focus) app.cam.addMouse(raw.mouseDX, raw.mouseDY);
 
     double now = app.plat->now();

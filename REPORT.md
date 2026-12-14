@@ -1,6 +1,6 @@
 # TAG GAME - Phase 1 + 2 report (pure C++, no engine)
 
-Build: `TAG-GAME.exe`, PE32+ x86-64 GUI, statically linked (imports: KERNEL32, USER32, GDI32, OPENGL32, msvcrt). Source: `tag-game-src.zip`.
+Build v0.2.1: `TAG-GAME.exe`, PE32+ x86-64 GUI, statically linked (imports: KERNEL32, USER32, GDI32, OPENGL32, msvcrt). Source: `tag-game-src.zip`.
 
 ## What was built
 
@@ -12,7 +12,7 @@ Collision is a vertical capsule against axis-aligned boxes and inclined planes, 
 
 ## How it was verified
 
-Everything below was executed, not assumed. The suite drives the real controller against the real course at the real timestep and asserts measured values: **41 passed, 0 failed** (full log in `selftest.log`).
+Everything below was executed, not assumed. The suite drives the real controller against the real course at the real timestep and asserts measured values: **50 passed, 0 failed** (full log in `selftest.log`).
 
 | Check | Measured |
 |---|---|
@@ -34,6 +34,45 @@ Everything below was executed, not assumed. The suite drives the real controller
 | Stability | 20 s chaotic input, no NaN, 2.0 us per physics step, deterministic |
 
 Visual verification: the demo ran twice, once as the Linux build under Xvfb with Mesa llvmpipe and once as the actual Windows exe under wine with a software GL context. Both produced the same 25 screenshots, taken from a chase view so the player capsule is visible against the course, with the live HUD.
+
+
+## Input axes (v0.2.1)
+
+Both reported defects were sign errors, and both were fixed at the source rather than by
+flipping a sign at the call site.
+
+The world is right-handed with +Y up and forward is `(sin yaw, 0, cos yaw)`, so the camera's
+right vector is `forward x up = (-cos yaw, 0, sin yaw)`. The code used
+`(cos yaw, 0, -sin yaw)`, which is exactly the negated vector: it was the *left* vector.
+That is why D strafed left. The same wrong vector fed the wall probes, the hands and the
+arm rendering, so all of them now use one corrected definition.
+
+Yaw grows toward +X, and at yaw 0 the camera's right is -X, so increasing yaw turns left.
+The mouse handler did `yaw += dx`, which turned the view left on a rightward mouse movement.
+It is now `yaw -= dx`. Pitch was already correct: screen dy is positive downward, and
+`pitch -= dy` looks up, so it was left alone.
+
+New settings, in `movement.cfg`, defaulting to the correct behaviour:
+`invertMouseX` and `invertMouseY`. F5 reloads them.
+
+Proven by scripted input, not by reading the diff:
+
+| Check | Measured |
+|---|---|
+| D moves along the camera right vector | moved (-1.70, 0, 0): 1.70 m along right, 0.00 m along forward |
+| D moves toward -X when facing +Z | dx = -1.70 m |
+| A moves the opposite way | dx = +1.70 m |
+| D follows the camera when facing +X | moved (0, 0, +1.70), right of a +X facing camera is +Z |
+| Mouse right turns right | yaw -37.82 deg, new forward points 0.61 along the old right vector |
+| Mouse right leaves pitch alone | pitch 0.000 deg |
+| Mouse up looks up | pitch +20.17 deg, forward.y +0.34 |
+| invert_mouse_x flips horizontal | yaw +37.82 deg with the flag on |
+| invert_mouse_y flips vertical | pitch -20.17 deg with the flag on |
+
+Screenshots in the zip: `26/27-strafe-right.png` (position 0.00 -> -1.70 on the HUD while
+facing +Z), `28-look-forward.png`, `29-look-mouse-right.png` (the ramp slides left and the
+stairs come to the centre), `30-look-mouse-up.png` (the horizon drops).
+
 
 ## What is NOT verified
 

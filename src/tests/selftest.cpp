@@ -127,8 +127,8 @@ int runSelfTests(const char* reportPath){
     h.run(0.8f, 0.0f, [](float, InputState& in){ in.forward=1.0f; });
     Vec3 v0 = h.mv.vel;
     h.run(0.05f, 0.0f, [](float, InputState& in){ in.forward=0.0f; in.strafe=1.0f; });
-    h.check("momentum: direction change keeps momentum", h.mv.vel.z > 1.0f && h.mv.vel.x > 0.5f,
-            "before (% .2f,% .2f) after 50ms of strafe (% .2f,% .2f)", (double)v0.x, (double)v0.z, (double)h.mv.vel.x, (double)h.mv.vel.z);
+    h.check("momentum: direction change keeps momentum", h.mv.vel.z > 1.0f && h.mv.vel.x < -0.5f,
+            "before (% .2f,% .2f) after 50ms of strafe right (% .2f,% .2f): forward speed kept, strafe added along -X", (double)v0.x, (double)v0.z, (double)h.mv.vel.x, (double)h.mv.vel.z);
   }
 
   // ================================================= 2. jumping
@@ -394,6 +394,63 @@ int runSelfTests(const char* reportPath){
     };
     Vec3 a,b; sim(a); sim(b);
     h.check("stability: simulation is deterministic", (a-b).len() < 1e-6f, "delta %.9f", (double)(a-b).len());
+  }
+
+  // ================================================= 9. input axes
+  h.section("INPUT AXES");
+  {
+    // D must move along the camera's right vector: forward is (sin y, 0, cos y) and the
+    // right-handed right is forward x up = (-cos y, 0, sin y), i.e. -X at yaw 0.
+    h.setup(Vec3(0,0.05f,-6), 0.0f);
+    Vec3 start = h.mv.pos;
+    h.run(0.35f, 0.0f, [](float, InputState& in){ in.strafe = 1.0f; });      // D
+    Vec3 d = h.mv.pos - start;
+    Vec3 right0(-std::cos(0.0f), 0.0f, std::sin(0.0f));
+    Vec3 fwd0(std::sin(0.0f), 0.0f, std::cos(0.0f));
+    h.check("strafe: D moves along the camera right vector", d.dot(right0) > 0.5f && std::fabs(d.dot(fwd0)) < 0.10f,
+            "moved (%.2f %.2f %.2f): %.2f m along right, %.2f m along forward", (double)d.x, (double)d.y, (double)d.z,
+            (double)d.dot(right0), (double)d.dot(fwd0));
+    h.check("strafe: D moves toward -X when facing +Z", d.x < -0.5f, "dx = %.2f m (right of a +Z facing camera is -X)", (double)d.x);
+
+    h.setup(Vec3(0,0.05f,-6), 0.0f);
+    start = h.mv.pos;
+    h.run(0.35f, 0.0f, [](float, InputState& in){ in.strafe = -1.0f; });     // A
+    Vec3 da = h.mv.pos - start;
+    h.check("strafe: A moves the opposite way to D", da.x > 0.5f, "dx = %.2f m", (double)da.x);
+
+    h.setup(Vec3(0,0.05f,-6), rad(90.0f));
+    start = h.mv.pos;
+    h.run(0.35f, rad(90.0f), [](float, InputState& in){ in.strafe = 1.0f; });
+    Vec3 d90 = h.mv.pos - start;
+    h.check("strafe: D follows the camera when facing +X", d90.z > 0.5f && std::fabs(d90.x) < 0.10f,
+            "moved (%.2f %.2f %.2f), right of a +X facing camera is +Z", (double)d90.x, (double)d90.y, (double)d90.z);
+  }
+  {
+    CameraController cam;
+    cam.reset(Vec3(0,1.5f,0), 0.0f);
+    Vec3 r0 = cam.right();
+    cam.addMouse(300.0f, 0.0f);          // mouse moves right
+    Vec3 f1 = cam.forward();
+    h.check("look: mouse right turns the view right", f1.dot(r0) > 0.15f,
+            "yaw %.2f deg, forward (%.2f %.2f %.2f) now points %.2f along the old right vector",
+            (double)deg(cam.yaw), (double)f1.x, (double)f1.y, (double)f1.z, (double)f1.dot(r0));
+    h.check("look: mouse right does not move the pitch", std::fabs(cam.pitch) < 1e-6f, "pitch %.3f deg", (double)deg(cam.pitch));
+
+    cam.reset(Vec3(0,1.5f,0), 0.0f);
+    cam.addMouse(0.0f, -160.0f);         // mouse moves up (screen dy is negative upward)
+    h.check("look: mouse up looks up", cam.pitch > 0.05f && cam.forward().y > 0.05f,
+            "pitch %.2f deg, forward.y %.2f", (double)deg(cam.pitch), (double)cam.forward().y);
+
+    cam.invertMouseX = true;
+    cam.reset(Vec3(0,1.5f,0), 0.0f);
+    cam.addMouse(300.0f, 0.0f);
+    h.check("look: invert_mouse_x flips the horizontal axis", cam.yaw > 0.0f, "yaw %.2f deg with the flag on", (double)deg(cam.yaw));
+
+    cam.invertMouseX = false;
+    cam.invertMouseY = true;
+    cam.reset(Vec3(0,1.5f,0), 0.0f);
+    cam.addMouse(0.0f, -160.0f);
+    h.check("look: invert_mouse_y flips the vertical axis", cam.pitch < 0.0f, "pitch %.2f deg with the flag on", (double)deg(cam.pitch));
   }
 
   // ================================================= summary

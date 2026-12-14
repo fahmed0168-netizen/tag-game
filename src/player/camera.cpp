@@ -8,7 +8,11 @@ void CameraController::reset(Vec3 startEye, float startYaw){
 }
 
 void CameraController::addMouse(float dx, float dy){
-  yaw   += dx * sensitivity;
+  if(invertMouseX) dx = -dx;
+  if(invertMouseY) dy = -dy;
+  // yaw grows toward +X, and at yaw 0 the camera's right is -X, so turning right
+  // means yaw decreases. Pitch: screen dy is positive downward, so -dy looks up.
+  yaw   -= dx * sensitivity;
   pitch -= dy * sensitivity;
   float lim = rad(89.0f);
   if(pitch >  lim) pitch =  lim;
@@ -24,7 +28,7 @@ Vec3 CameraController::forward() const {
 }
 
 Vec3 CameraController::right() const {
-  return Vec3(std::cos(yaw), 0.0f, -std::sin(yaw));
+  return Vec3(-std::cos(yaw), 0.0f, std::sin(yaw));
 }
 
 void CameraController::update(float dt, const MovementController& player, const CollisionWorld& world){

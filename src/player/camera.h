@@ -10,6 +10,8 @@ public:
   float yaw = 0.0f;          // radians
   float pitch = 0.0f;        // radians, clamped
   float sensitivity = 0.0022f;
+  bool invertMouseX = false;
+  bool invertMouseY = false;
   float baseFov = 82.0f;
   float fov = 82.0f;
   float smoothing = 22.0f;

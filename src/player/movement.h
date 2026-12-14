@@ -57,6 +57,8 @@ struct MovementSettings {
   float vaultArcHeight       = 0.30f;
   float vaultMinSpeed        = 4.0f;
   bool  handPropulsion       = false;
+  bool  invertMouseX         = false;  // flip horizontal look
+  bool  invertMouseY         = false;  // flip vertical look
 
   bool loadFromFile(const char* path);
   bool saveToFile(const char* path) const;
@@ -110,7 +112,9 @@ public:
   // helpers used by camera / hands / tests
   Vec3 eyePos() const { return Vec3(pos.x, pos.y + height*0.86f, pos.z); }
   Vec3 forwardDir(float yaw) const { return Vec3(std::sin(yaw), 0.0f, std::cos(yaw)); }
-  Vec3 rightDir(float yaw) const { return Vec3(std::cos(yaw), 0.0f, -std::sin(yaw)); }
+  // Right-handed world with +Y up: forward is (sin y, 0, cos y), so the camera's
+  // right is forward x up = (-cos y, 0, sin y).
+  Vec3 rightDir(float yaw) const { return Vec3(-std::cos(yaw), 0.0f, std::sin(yaw)); }
   bool sliding() const { return state==MoveState::Sliding; }
   bool grabbed() const { return state==MoveState::LedgeGrab; }
 
