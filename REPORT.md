@@ -535,3 +535,33 @@ with the number of failed routes.
   a player can find the way, only that the way exists.
 - Four maps, no map-specific art, no textures: merged static boxes, one shader, built to stay
   cheap for a GT 210. Frame time on that card was not measured (see phase 9).
+
+
+## Phase 8 - in progress (v0.7.1)
+
+### Done and verified
+
+- **CUSTOMIZE is no longer a placeholder.** The main menu entry was disabled with "cosmetics are
+  a later phase"; it now opens a panel with eight shirt colours, the current one marked `<- ON`,
+  and picking one saves it to `tag-profile.txt` next to the exe.
+- **It is visible to other players.** The colour goes into your own body in a match and into your
+  entry in the room. Verified with two processes: host started with `--shirt 5` (ORANGE), the
+  joining client logged `[room] player id 0 shirt 5` for the host's entry.
+- **It survives a restart.** Verified: `--shirt 5` wrote `shirt=5`, and the next run logged
+  `[profile] shirt=5 (ORANGE) from tag-profile.txt`.
+- **Settings save and reload.** The movement and camera settings already write `movement.cfg` on
+  every change and load it at startup, and F5 reloads it in place. That is the same path the
+  settings panel uses.
+
+### Not done yet in phase 8
+
+- **Audio: none at all.** There is no sound in this build. Ahmed's standing preference is real
+  recorded sounds over synthesised ones, so rather than ship a generated audio bed this stays
+  **not implemented** until real recordings are in.
+- **Progression and stats**: not implemented.
+- **Animation**: player bodies already animate legs and arms from the distance covered and the
+  movement state; nothing beyond that has been added in this phase.
+- **Menu mouse input is implemented but not driven by a real mouse here.** Hover and click read
+  the cursor and mouse button, and the click path is the same one the keyboard uses, but every
+  test on this machine drove the menus from the keyboard. A person with a mouse is the missing
+  check.

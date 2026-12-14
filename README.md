@@ -40,12 +40,14 @@ intended route - no teleports, no height cheats - and the result is in `REPORT.m
 | CAVERN NETWORK | spawn -> glow pool | PASS | 7.46 | 0.00 | 6 |
 | CAVERN NETWORK | spawn -> crawl tunnel | PASS | 5.63 | 0.00 | 20 |
 
-Cosmetics, progression, audio, animation and the settings screen come in phase 8; profiling in
-phase 9; packaging and the honest status table in phase 10.
+**Customize** is real as of v0.7.1: eight shirt colours, saved in `tag-profile.txt` next to the
+exe, worn on your own body and sent to the room so other players see it. Progression, stats,
+audio and the rest of the UI pass are still open in phase 8; profiling is phase 9; packaging and
+the honest status table are phase 10.
 
 ## Download
 
-Grab `TAG-GAME-v0.7.0-win64.zip` from the [latest release](../../releases/latest),
+Grab `TAG-GAME-v0.7.1-win64.zip` from the [latest release](../../releases/latest),
 unzip it anywhere and run `TAG-GAME.exe`. No installer, no runtime, no .NET, no
 Visual C++ redistributable.
 

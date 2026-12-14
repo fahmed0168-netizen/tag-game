@@ -57,10 +57,32 @@ struct AppConfig {
   bool discover = false;
   const char* joinCode = nullptr;
   bool reach = false;           // walk every route of every map with the real controller
+  int  shirtOverride = -1;      // --shirt N: set and save the cosmetic, exactly as the menu does
   bool uiShot = false;          // render the menu and the lobby headlessly and quit
   bool skipMenu = false;         // --match: straight into a match, the way the earlier builds started
   const char* roomName = "MY ROOM";
 };
+
+static const char* kShirtNames[8] = { "BLUE", "RED", "GREEN", "YELLOW", "PURPLE", "ORANGE", "TEAL", "WHITE" };
+
+// The player's own profile. It exists so a choice made in the menu survives a restart.
+static int loadShirtIndex(const char* path){
+  FILE* f = fopen(path, "r");
+  if(!f) return 0;
+  char line[128]; int idx = 0;
+  while(fgets(line, sizeof(line), f)){
+    int v = 0;
+    if(sscanf(line, "shirt=%d", &v) == 1 && v >= 0 && v < 8) idx = v;
+  }
+  fclose(f);
+  return idx;
+}
+static void saveShirtIndex(const char* path, int idx){
+  FILE* f = fopen(path, "w");
+  if(!f) return;
+  fprintf(f, "shirt=%d\n", idx);
+  fclose(f);
+}
 
 static const float FIXED_DT = 1.0f / 120.0f;
 static Platform* g_glPlatform = nullptr;
@@ -73,7 +95,9 @@ struct App {
   Platform* plat = nullptr;
   Screen screen = Screen::MainMenu;
   Menu menu;
-  int uiPanel = 0;               // 0 main, 1 browse, 2 settings, 3 credits
+  int uiPanel = 0;               // 0 main, 1 browse, 2 settings, 3 credits, 5 customize
+  int shirtIndex = 0;            // the cosmetic the player picked, 0..7
+  const char* profilePath = "tag-profile.txt";
   Lobby lobby;
   TestWorld lobbyWorld;
   Mesh lobbyMesh;
@@ -470,8 +494,22 @@ enum MenuAction {
   ACT_CUSTOMIZE = 5, ACT_SETTINGS = 6, ACT_CREDITS = 7, ACT_EXIT = 8,
   ACT_BACK = 9, ACT_REFRESH = 10, ACT_JOINCODE = 11, ACT_JOINNOW = 12,
   ACT_SET_THIRD = 20, ACT_SET_INVX = 21, ACT_SET_INVY = 22, ACT_SET_SENS_UP = 23, ACT_SET_SENS_DOWN = 24,
-  ACT_SET_MAXP_UP = 25, ACT_SET_MAXP_DOWN = 26
+  ACT_SET_MAXP_UP = 25, ACT_SET_MAXP_DOWN = 26,
+  ACT_SHIRT_BASE = 40          // 40..47: the eight cosmetic shirt colours
 };
+
+static void buildCustomizeMenu(Menu& m, int shirtIndex){
+  m.title = "CUSTOMIZE";
+  m.subtitle = "shirt colour - other players see it in the room and on your body";
+  m.items.clear();
+  for(int i = 0; i < 8; ++i){
+    char label[64];
+    snprintf(label, sizeof(label), "%s%s", kShirtNames[i], i == shirtIndex ? "   <- ON" : "");
+    m.items.push_back({label, "", true, ACT_SHIRT_BASE + i});
+  }
+  m.items.push_back({"BACK", "", true, ACT_BACK});
+  m.selected = 0;
+}
 
 static void buildMainMenu(Menu& m){
   m.title = "TAG GAME";
@@ -482,7 +520,7 @@ static void buildMainMenu(Menu& m){
   m.items.push_back({"BROWSE ROOMS", "LAN only", true, ACT_BROWSE});
   m.items.push_back({"PRIVATE ROOM", "host, not advertised", true, ACT_PRIVATE});
   m.items.push_back({"JOIN BY CODE", "type the host's code", true, ACT_JOINCODE});
-  m.items.push_back({"CUSTOMIZE", "cosmetics are a later phase", false, ACT_CUSTOMIZE});
+  m.items.push_back({"CUSTOMIZE", "shirt colour, seen by other players", true, ACT_CUSTOMIZE});
   m.items.push_back({"SETTINGS", "", true, ACT_SETTINGS});
   m.items.push_back({"CREDITS", "", true, ACT_CREDITS});
   m.items.push_back({"EXIT GAME", "", true, ACT_EXIT});
@@ -534,7 +572,7 @@ static void enterLobby(App& app, const char* roomName, bool privateRoom, int bot
   app.lobbyPlayers.clear();
   Participant local;
   local.id = 0; local.isLocal = true; local.name = "YOU";
-  local.shirt = net::shirtForIndex(0);
+  local.shirt = net::shirtForIndex(app.shirtIndex);
   local.move = app.player;
   app.lobbyPlayers.push_back(local);
   for(int i=0;i<bots;++i){
@@ -891,7 +929,7 @@ struct DemoRunner {
       in.forward = 1.0f;
       in.sprint = true;
       app.match.update(FIXED_DT, in);
-      if(Participant* lp = app.match.local()) app.player = lp->move;
+      if(Participant* lp = app.match.local()){ app.player = lp->move; lp->shirt = net::shirtForIndex(app.shirtIndex); }
       app.cam.update(FIXED_DT, app.player, app.tw.world);
       app.hands.update(FIXED_DT, app.player, app.cam, app.tw.world, in, t*8.0f);
       app.walkPhase += app.player.tel.speedH * FIXED_DT * 2.2f;
@@ -963,7 +1001,7 @@ struct DemoRunner {
         in.strafe  = 0.0f;
         in.sprint  = (t > 1.8f);
         app.match.update(FIXED_DT, in);
-        if(Participant* lp = app.match.local()) app.player = lp->move;
+        if(Participant* lp = app.match.local()){ app.player = lp->move; lp->shirt = net::shirtForIndex(app.shirtIndex); }
         app.cam.update(FIXED_DT, app.player, app.tw.world);
         app.hands.update(FIXED_DT, app.player, app.cam, app.tw.world, in, t*8.0f);
         bool tagMoment = app.match.lastTagAge() < 0.10f;
@@ -1132,7 +1170,7 @@ static int runNetTest(App& app, AppConfig& cfg){
     if(host){
       app.server.poll(app.match, t);
       app.match.update(FIXED_DT, in);
-      if(Participant* lp = app.match.local()) app.player = lp->move;
+      if(Participant* lp = app.match.local()){ app.player = lp->move; lp->shirt = net::shirtForIndex(app.shirtIndex); }
       if(app.match.tagCount() != lastTags){
         lastTags = app.match.tagCount();
         app.server.broadcastTag(app.match.lastTagFrom(), app.match.lastTagTo(), app.match.lastTagDistance());
@@ -1299,6 +1337,7 @@ static void applyMenuAction(App& app, AppConfig& cfg, int act){
       app.menu.items.push_back({"BACK", "", true, ACT_BACK});
       app.menu.selected = 1;
       break;
+    case ACT_CUSTOMIZE: buildCustomizeMenu(app.menu, app.shirtIndex); app.uiPanel = 5; break;
     case ACT_SETTINGS: buildSettingsMenu(app.menu, app.player.cfg, app.lobby.maxPlayers); app.uiPanel = 2; break;
     case ACT_CREDITS:  buildCreditsMenu(app.menu); app.uiPanel = 3; break;
     case ACT_EXIT:     if(app.plat) app.plat->shutdown(); exit(0);
@@ -1344,6 +1383,18 @@ static void applyMenuAction(App& app, AppConfig& cfg, int act){
       break;
     default: break;
   }
+  if(act >= ACT_SHIRT_BASE && act < ACT_SHIRT_BASE + 8){
+    app.shirtIndex = act - ACT_SHIRT_BASE;
+    saveShirtIndex(app.profilePath, app.shirtIndex);
+    // it has to be visible everywhere at once: your own body in a match, and your entry in the
+    // room so the other players see the colour you picked
+    if(Participant* lp = app.match.local()) lp->shirt = net::shirtForIndex(app.shirtIndex);
+    for(auto& pl : app.lobby.players) if(pl.isHost) pl.shirt = app.shirtIndex;
+    if(!app.lobbyPlayers.empty()) app.lobbyPlayers[0].shirt = net::shirtForIndex(app.shirtIndex);
+    buildCustomizeMenu(app.menu, app.shirtIndex);
+    snprintf(app.toast, sizeof(app.toast), "shirt colour: %s (saved)", kShirtNames[app.shirtIndex]);
+    app.toastTimer = 2.5f;
+  }
 }
 
 // ---------------------------------------------------------------- networked lobby
@@ -1357,6 +1408,7 @@ static void applyRoomState(App& app, const net::RoomState& rs){
   app.lobby.starting = (rs.flags & 2) != 0;
   app.lobby.players.clear();
   for(const auto& p : rs.players){
+    logLine("[room] player id %d shirt %d", (int)p.id, (int)p.shirt);
     LobbyPlayer lp;
     lp.id = (int)p.id;
     lp.name = p.name;
@@ -1549,6 +1601,11 @@ static int runUiShot(App& app, AppConfig& cfg){
   app.uiPanel = 3;
   renderMenuScreen(app);
   shot("menu-credits");
+  // the cosmetics panel, with the player's saved colour marked
+  buildCustomizeMenu(app.menu, app.shirtIndex);
+  app.uiPanel = 5;
+  renderMenuScreen(app);
+  shot("menu-customize");
   buildMainMenu(app.menu);
   app.uiPanel = 0;
   // the lobby, with a few guests walking around
@@ -1670,7 +1727,7 @@ static int runLobbyTest(App& app, AppConfig& cfg){
       if(host){
         app.server.poll(app.match, t);
         app.match.update(FIXED_DT, in);
-        if(Participant* lp = app.match.local()) app.player = lp->move;
+        if(Participant* lp = app.match.local()){ app.player = lp->move; lp->shirt = net::shirtForIndex(app.shirtIndex); }
         if(app.match.tagCount() != lastTags){
           lastTags = app.match.tagCount();
           app.server.broadcastTag(app.match.lastTagFrom(), app.match.lastTagTo(), app.match.lastTagDistance());
@@ -1774,11 +1831,19 @@ static int runInteractive(App& app, AppConfig& cfg){
   app.screen = cfg.skipMenu ? Screen::Match : Screen::MainMenu;
   app.plat->setMouseCapture(app.screen == Screen::Match);
   if(!app.player.cfg.loadFromFile(cfg.cfgPath)) app.player.cfg.saveToFile(cfg.cfgPath);  // write the defaults out once so every value is tunable from the file
+  app.shirtIndex = loadShirtIndex(app.profilePath);      // the cosmetic picked last run
+  if(app.shirtIndex < 0 || app.shirtIndex > 7) app.shirtIndex = 0;
+  if(cfg.shirtOverride >= 0){                            // --shirt N, the same thing the menu does
+    app.shirtIndex = cfg.shirtOverride % 8;
+    saveShirtIndex(app.profilePath, app.shirtIndex);
+    logLine("[profile] shirt set to %d (%s), saved", app.shirtIndex, kShirtNames[app.shirtIndex]);
+  }
+  logLine("[profile] shirt=%d (%s) from %s", app.shirtIndex, kShirtNames[app.shirtIndex], app.profilePath);
   app.player.spawn(app.tw.spawn);
   app.cam.reset(app.player.eyePos(), app.tw.spawnYaw);
   app.cam.mode = app.player.cfg.thirdPerson ? CameraMode::ThirdPerson : CameraMode::FirstPerson;
   app.match.setup(app.tw.world, cfg.modeIndex, cfg.botCount, app.tw.spawn, app.tw.spawnYaw);
-  if(Participant* lp = app.match.local()) app.player = lp->move;
+  if(Participant* lp = app.match.local()){ app.player = lp->move; lp->shirt = net::shirtForIndex(app.shirtIndex); }
   logLine("[app] match: %s, %d players", app.match.mode() ? app.match.mode()->name() : "?", (int)app.match.participants().size());
   logLine("[app] world: %d colliders, %d triangles", app.tw.world.count(), app.worldMesh.count/3);
   logLine("[app] GL %s | %s", app.renderer.glVersion(), app.renderer.glRenderer());
@@ -1859,7 +1924,7 @@ static int runInteractive(App& app, AppConfig& cfg){
     if(cfg.netHost || (cfg.netTest && !cfg.netJoin)){
       app.netMode = net::NetMode::Host;
       app.match.setup(app.tw.world, cfg.modeIndex, cfg.netBots, app.tw.spawn, app.tw.spawnYaw);
-      if(Participant* lp = app.match.local()) app.player = lp->move;
+      if(Participant* lp = app.match.local()){ app.player = lp->move; lp->shirt = net::shirtForIndex(app.shirtIndex); }
       if(!app.server.start((uint16_t)cfg.netPort, net::kMaxPlayers)){
         logLine("[net] FATAL: could not host on UDP %d", cfg.netPort);
         app.renderer.shutdown(); app.plat->shutdown(); return 5;
@@ -1920,7 +1985,7 @@ static int runInteractive(App& app, AppConfig& cfg){
     app.screen = Screen::Lobby;
     if(app.netMode == net::NetMode::Host){
       app.lobby.players.clear();
-      LobbyPlayer me; me.id = 0; me.name = "HOST"; me.isHost = true; me.ready = true; me.shirt = 0;
+      LobbyPlayer me; me.id = 0; me.name = "HOST"; me.isHost = true; me.ready = true; me.shirt = app.shirtIndex;
       app.lobby.players.push_back(me);
       app.lobbyPlayers.resize(1);
       app.lobbyPlayers[0].name = "HOST";
@@ -1954,7 +2019,7 @@ static int runInteractive(App& app, AppConfig& cfg){
     if(app.netMode == net::NetMode::Host){
       app.lobby.code = net::encodeRoomCode((127u<<24)|1u, (uint16_t)cfg.netPort);
       app.lobby.players.clear();
-      LobbyPlayer me; me.id = 0; me.name = "HOST"; me.isHost = true; me.ready = true; me.shirt = 0;
+      LobbyPlayer me; me.id = 0; me.name = "HOST"; me.isHost = true; me.ready = true; me.shirt = app.shirtIndex;
       app.lobby.players.push_back(me);
       app.lobbyPlayers[0].name = "HOST";
       app.myId = 0;
@@ -2243,7 +2308,7 @@ static int runInteractive(App& app, AppConfig& cfg){
     }
 
     // the camera and the hands read the local player's controller
-    if(Participant* lp = app.match.local()) app.player = lp->move;
+    if(Participant* lp = app.match.local()){ app.player = lp->move; lp->shirt = net::shirtForIndex(app.shirtIndex); }
     app.cam.update((float)frameTime, app.player, app.tw.world);
     app.hands.update((float)frameTime, app.player, app.cam, app.tw.world, in, (float)(now*8.0));
     app.hands.applyPropulsion(app.player, in, (float)frameTime);
@@ -2287,6 +2352,7 @@ int runApp(int argc, char** argv){
     else if(!strcmp(argv[i],"--mode") && i+1<argc) cfg.modeIndex = atoi(argv[++i]);
     else if(!strcmp(argv[i],"--map") && i+1<argc) cfg.mapIndex = atoi(argv[++i]);
     else if(!strcmp(argv[i],"--reach")) cfg.reach = true;
+    else if(!strcmp(argv[i],"--shirt") && i+1<argc) cfg.shirtOverride = atoi(argv[++i]);
     else if(!strcmp(argv[i],"--bots") && i+1<argc) cfg.botCount = atoi(argv[++i]);
     else if(!strcmp(argv[i],"--smoke") && i+1<argc) cfg.smokeSeconds = (float)atof(argv[++i]);
     else if(!strcmp(argv[i],"--smoke-third")) cfg.smokeThird = true;
