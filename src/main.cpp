@@ -58,6 +58,7 @@ struct AppConfig {
   const char* joinCode = nullptr;
   bool reach = false;           // walk every route of every map with the real controller
   int  shirtOverride = -1;      // --shirt N: set and save the cosmetic, exactly as the menu does
+  float forceEnd = 0.0f;        // --forceend N: end the round after N seconds, for the stats test
   bool uiShot = false;          // render the menu and the lobby headlessly and quit
   bool skipMenu = false;         // --match: straight into a match, the way the earlier builds started
   const char* roomName = "MY ROOM";
@@ -66,21 +67,28 @@ struct AppConfig {
 static const char* kShirtNames[8] = { "BLUE", "RED", "GREEN", "YELLOW", "PURPLE", "ORANGE", "TEAL", "WHITE" };
 
 // The player's own profile. It exists so a choice made in the menu survives a restart.
-static int loadShirtIndex(const char* path){
+struct Profile {
+  int shirt = 0, matches = 0, wins = 0, tags = 0;
+};
+static Profile loadProfile(const char* path){
+  Profile p;
   FILE* f = fopen(path, "r");
-  if(!f) return 0;
-  char line[128]; int idx = 0;
+  if(!f) return p;
+  char line[128];
   while(fgets(line, sizeof(line), f)){
     int v = 0;
-    if(sscanf(line, "shirt=%d", &v) == 1 && v >= 0 && v < 8) idx = v;
+    if(sscanf(line, "shirt=%d", &v) == 1 && v >= 0 && v < 8) p.shirt = v;
+    else if(sscanf(line, "matches=%d", &v) == 1 && v >= 0) p.matches = v;
+    else if(sscanf(line, "wins=%d", &v) == 1 && v >= 0) p.wins = v;
+    else if(sscanf(line, "tags=%d", &v) == 1 && v >= 0) p.tags = v;
   }
   fclose(f);
-  return idx;
+  return p;
 }
-static void saveShirtIndex(const char* path, int idx){
+static void saveProfile(const char* path, const Profile& p){
   FILE* f = fopen(path, "w");
   if(!f) return;
-  fprintf(f, "shirt=%d\n", idx);
+  fprintf(f, "shirt=%d\nmatches=%d\nwins=%d\ntags=%d\n", p.shirt, p.matches, p.wins, p.tags);
   fclose(f);
 }
 
@@ -96,7 +104,10 @@ struct App {
   Screen screen = Screen::MainMenu;
   Menu menu;
   int uiPanel = 0;               // 0 main, 1 browse, 2 settings, 3 credits, 5 customize
+  Profile profile;               // shirt colour and lifetime stats, saved between runs
   int shirtIndex = 0;            // the cosmetic the player picked, 0..7
+  bool roundCounted = false;     // one round counted once, not once per frame
+  float matchStart = -1.0f;      // wall clock when the match screen opened, for --forceend
   const char* profilePath = "tag-profile.txt";
   Lobby lobby;
   TestWorld lobbyWorld;
@@ -495,7 +506,8 @@ enum MenuAction {
   ACT_BACK = 9, ACT_REFRESH = 10, ACT_JOINCODE = 11, ACT_JOINNOW = 12,
   ACT_SET_THIRD = 20, ACT_SET_INVX = 21, ACT_SET_INVY = 22, ACT_SET_SENS_UP = 23, ACT_SET_SENS_DOWN = 24,
   ACT_SET_MAXP_UP = 25, ACT_SET_MAXP_DOWN = 26,
-  ACT_SHIRT_BASE = 40          // 40..47: the eight cosmetic shirt colours
+  ACT_SHIRT_BASE = 40,         // 40..47: the eight cosmetic shirt colours
+  ACT_STATS = 50
 };
 
 static void buildCustomizeMenu(Menu& m, int shirtIndex){
@@ -511,6 +523,21 @@ static void buildCustomizeMenu(Menu& m, int shirtIndex){
   m.selected = 0;
 }
 
+static void buildStatsMenu(Menu& m, const Profile& p){
+  m.title = "STATS";
+  m.subtitle = "kept in tag-profile.txt next to the exe";
+  m.items.clear();
+  char line[96];
+  snprintf(line, sizeof(line), "MATCHES PLAYED: %d", p.matches);
+  m.items.push_back({line, "", false, ACT_NONE});
+  snprintf(line, sizeof(line), "ROUNDS YOU WERE NEVER TAGGED: %d", p.wins);
+  m.items.push_back({line, "", false, ACT_NONE});
+  snprintf(line, sizeof(line), "TAGS YOU MADE: %d", p.tags);
+  m.items.push_back({line, "", false, ACT_NONE});
+  m.items.push_back({"BACK", "", true, ACT_BACK});
+  m.selected = 3;
+}
+
 static void buildMainMenu(Menu& m){
   m.title = "TAG GAME";
   m.subtitle = "parkour tag - pure C++17 and OpenGL 3.3";
@@ -521,6 +548,7 @@ static void buildMainMenu(Menu& m){
   m.items.push_back({"PRIVATE ROOM", "host, not advertised", true, ACT_PRIVATE});
   m.items.push_back({"JOIN BY CODE", "type the host's code", true, ACT_JOINCODE});
   m.items.push_back({"CUSTOMIZE", "shirt colour, seen by other players", true, ACT_CUSTOMIZE});
+  m.items.push_back({"STATS", "matches, tags, rounds", true, ACT_STATS});
   m.items.push_back({"SETTINGS", "", true, ACT_SETTINGS});
   m.items.push_back({"CREDITS", "", true, ACT_CREDITS});
   m.items.push_back({"EXIT GAME", "", true, ACT_EXIT});
@@ -1338,6 +1366,7 @@ static void applyMenuAction(App& app, AppConfig& cfg, int act){
       app.menu.selected = 1;
       break;
     case ACT_CUSTOMIZE: buildCustomizeMenu(app.menu, app.shirtIndex); app.uiPanel = 5; break;
+    case ACT_STATS: buildStatsMenu(app.menu, app.profile); app.uiPanel = 6; break;
     case ACT_SETTINGS: buildSettingsMenu(app.menu, app.player.cfg, app.lobby.maxPlayers); app.uiPanel = 2; break;
     case ACT_CREDITS:  buildCreditsMenu(app.menu); app.uiPanel = 3; break;
     case ACT_EXIT:     if(app.plat) app.plat->shutdown(); exit(0);
@@ -1385,7 +1414,7 @@ static void applyMenuAction(App& app, AppConfig& cfg, int act){
   }
   if(act >= ACT_SHIRT_BASE && act < ACT_SHIRT_BASE + 8){
     app.shirtIndex = act - ACT_SHIRT_BASE;
-    saveShirtIndex(app.profilePath, app.shirtIndex);
+    app.profile.shirt = app.shirtIndex; saveProfile(app.profilePath, app.profile);
     // it has to be visible everywhere at once: your own body in a match, and your entry in the
     // room so the other players see the colour you picked
     if(Participant* lp = app.match.local()) lp->shirt = net::shirtForIndex(app.shirtIndex);
@@ -1601,6 +1630,12 @@ static int runUiShot(App& app, AppConfig& cfg){
   app.uiPanel = 3;
   renderMenuScreen(app);
   shot("menu-credits");
+  // the stats panel, from the saved profile
+  app.profile.matches = 12; app.profile.wins = 7; app.profile.tags = 23;
+  buildStatsMenu(app.menu, app.profile);
+  app.uiPanel = 6;
+  renderMenuScreen(app);
+  shot("menu-stats");
   // the cosmetics panel, with the player's saved colour marked
   buildCustomizeMenu(app.menu, app.shirtIndex);
   app.uiPanel = 5;
@@ -1831,11 +1866,12 @@ static int runInteractive(App& app, AppConfig& cfg){
   app.screen = cfg.skipMenu ? Screen::Match : Screen::MainMenu;
   app.plat->setMouseCapture(app.screen == Screen::Match);
   if(!app.player.cfg.loadFromFile(cfg.cfgPath)) app.player.cfg.saveToFile(cfg.cfgPath);  // write the defaults out once so every value is tunable from the file
-  app.shirtIndex = loadShirtIndex(app.profilePath);      // the cosmetic picked last run
+  app.profile = loadProfile(app.profilePath);            // cosmetics and stats from last run
+  app.shirtIndex = app.profile.shirt;
   if(app.shirtIndex < 0 || app.shirtIndex > 7) app.shirtIndex = 0;
   if(cfg.shirtOverride >= 0){                            // --shirt N, the same thing the menu does
     app.shirtIndex = cfg.shirtOverride % 8;
-    saveShirtIndex(app.profilePath, app.shirtIndex);
+    app.profile.shirt = app.shirtIndex; saveProfile(app.profilePath, app.profile);
     logLine("[profile] shirt set to %d (%s), saved", app.shirtIndex, kShirtNames[app.shirtIndex]);
   }
   logLine("[profile] shirt=%d (%s) from %s", app.shirtIndex, kShirtNames[app.shirtIndex], app.profilePath);
@@ -2265,6 +2301,24 @@ static int runInteractive(App& app, AppConfig& cfg){
         app.match.update(FIXED_DT, in);
       accum -= FIXED_DT; steps++;
     }
+    if(app.matchStart < 0.0f) app.matchStart = (float)app.plat->now();
+    if(cfg.forceEnd > 0.0f && app.match.phase() == RoundPhase::Playing &&
+       ((float)app.plat->now() - app.matchStart) > cfg.forceEnd)
+      app.match.forceEndRound();
+    // ---- stats: one round counted once, when it ends ----
+    if(app.match.phase() == RoundPhase::Results && !app.roundCounted){
+      app.roundCounted = true;
+      app.profile.matches += 1;
+      if(Participant* lp = app.match.local()){
+        app.profile.tags += lp->tagsMade;
+        if(lp->timesTagged == 0) app.profile.wins += 1;
+        logLine("[stats] round ended: you tagged %d, were tagged %d. lifetime: %d matches, %d tags, %d clean rounds",
+                lp->tagsMade, lp->timesTagged, app.profile.matches, app.profile.tags, app.profile.wins);
+      }
+      saveProfile(app.profilePath, app.profile);
+    } else if(app.match.phase() != RoundPhase::Results){
+      app.roundCounted = false;
+    }
     // ---- network ----
     double netNow = app.plat->now();
     if(app.netMode == net::NetMode::Host){
@@ -2353,6 +2407,7 @@ int runApp(int argc, char** argv){
     else if(!strcmp(argv[i],"--map") && i+1<argc) cfg.mapIndex = atoi(argv[++i]);
     else if(!strcmp(argv[i],"--reach")) cfg.reach = true;
     else if(!strcmp(argv[i],"--shirt") && i+1<argc) cfg.shirtOverride = atoi(argv[++i]);
+    else if(!strcmp(argv[i],"--forceend") && i+1<argc) cfg.forceEnd = (float)atof(argv[++i]);
     else if(!strcmp(argv[i],"--bots") && i+1<argc) cfg.botCount = atoi(argv[++i]);
     else if(!strcmp(argv[i],"--smoke") && i+1<argc) cfg.smokeSeconds = (float)atof(argv[++i]);
     else if(!strcmp(argv[i],"--smoke-third")) cfg.smokeThird = true;
