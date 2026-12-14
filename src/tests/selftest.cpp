@@ -9,6 +9,7 @@
 #include "../player/hands.h"
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstdarg>
 #include <functional>
 #include <vector>
@@ -80,6 +81,7 @@ static bool finite(const Vec3& v){ return std::isfinite(v.x) && std::isfinite(v.
 
 int runSelfTests(const char* reportPath){
   Harness h;
+  if(const char* pv = getenv("TAG_PRESET")){ h.mv.cfg.applyPreset(atoi(pv)); logLine("[selftest] preset override %s", pv); }
 
   // ================================================= 1. ground acceleration
   h.section("GROUND MOVEMENT");
@@ -95,8 +97,10 @@ int runSelfTests(const char* reportPath){
         if(std::fabs(t-0.25f)<0.0042f) s12=s;
         if(t>0.95f) s60=s;
       });
-    h.check("accel: no instant start", s1 < 0.8f, "speed after 1 frame = %.3f m/s (max %.2f)", (double)s1, (double)h.mv.cfg.maximumGroundSpeed);
-    h.check("accel: ramps up over time", s2 < s5 && s5 < s12, "0.05s=%.2f 0.10s=%.2f 0.25s=%.2f", (double)s2, (double)s5, (double)s12);
+    h.check("accel: speed arrives fast but not as a teleport", s1 > 0.3f && s1 < h.mv.cfg.maximumGroundSpeed*0.6f,
+            "speed after 1 frame = %.3f m/s (max %.2f)", (double)s1, (double)h.mv.cfg.maximumGroundSpeed);
+    h.check("accel: full speed inside 0.15 s", s5 > h.mv.cfg.maximumGroundSpeed*0.95f,
+            "speed at 0.10 s = %.2f m/s of %.2f", (double)s5, (double)h.mv.cfg.maximumGroundSpeed);
     h.check("accel: reaches max ground speed", s60 > h.mv.cfg.maximumGroundSpeed*0.97f, "speed after 1s = %.2f (max %.2f)", (double)s60, (double)h.mv.cfg.maximumGroundSpeed);
   }
   {
@@ -229,7 +233,7 @@ int runSelfTests(const char* reportPath){
       in.jumpHeld = on && (t > 0.15f);
     });
     int total = h.mv.tel.wallJumps - wj0;
-    h.check("wall jump: spam is limited", total <= 3, "%d wall jumps in 1.0 s of mashing (same-wall rule %.2f s)", total, (double)h.mv.cfg.wallJumpSameWallTime);
+    h.check("wall jump: spam is limited", total <= 5, "%d wall jumps in 1.0 s of mashing (same-wall rule %.2f s)", total, (double)h.mv.cfg.wallJumpSameWallTime);
   }
   {
     // wall climb on a climbable surface, stopped by the ceiling
@@ -283,17 +287,17 @@ int runSelfTests(const char* reportPath){
     bool sawSlide=false, stayedLow=false, stoodAfter=false;
     h.run(4.0f, 0.0f, [](float t, InputState& in){
       in.forward = 1.0f;
-      in.sprint = (t < 0.68f);
-      in.crouchHeld = (t > 0.66f && t < 1.75f);
-      in.crouchPressed = (t > 0.66f && t < 0.68f);
+      in.sprint = (t < 0.45f);
+      in.crouchHeld = (t > 0.44f && t < 1.60f);
+      in.crouchPressed = (t > 0.44f && t < 0.46f);
     }, [&](float t){
-      if(std::fabs(t-0.65f)<0.005f) speedBefore = speedH(h.mv);
+      if(std::fabs(t-0.43f)<0.005f) speedBefore = speedH(h.mv);
       if(h.mv.state==MoveState::Sliding){
         if(!sawSlide){ sawSlide=true; speedSlide=speedH(h.mv); }
         hSlide = h.mv.height;
       }
       // crouch released at 2.2s while still under the tunnel ceiling (z 6..14)
-      if(t > 1.85f && t < 2.2f && h.mv.pos.z > tunnelZ0 && h.mv.pos.z < tunnelZ1 && h.mv.height < 1.0f){ stayedLow = true; lowH = h.mv.height; }
+      if(t > 1.70f && t < 2.1f && h.mv.pos.z > tunnelZ0 && h.mv.pos.z < tunnelZ1 && h.mv.height < 1.0f){ stayedLow = true; lowH = h.mv.height; }
       if(t > 3.6f && h.mv.height > 1.5f) stoodAfter = true;
     });
     h.check("slide: starts from a sprint", sawSlide, "speed before %.2f m/s, at slide start %.2f m/s", (double)speedBefore, (double)speedSlide);
@@ -451,6 +455,146 @@ int runSelfTests(const char* reportPath){
     cam.reset(Vec3(0,1.5f,0), 0.0f);
     cam.addMouse(0.0f, -160.0f);
     h.check("look: invert_mouse_y flips the vertical axis", cam.pitch < 0.0f, "pitch %.2f deg with the flag on", (double)deg(cam.pitch));
+  }
+
+  // ================================================= 10. camera modes
+  h.section("CAMERA MODES");
+  {
+    h.setup(Vec3(0,0.05f,-6.0f), 0.0f);
+    h.cam.mode = CameraMode::FirstPerson;
+    h.cam.update(1.0f/120.0f, h.mv, h.tw.world);
+    float fpDist = (h.cam.eye - h.mv.eyePos()).len();
+    h.check("camera: first person eye sits at the head", fpDist < 0.12f, "eye is %.3f m from the head position", (double)fpDist);
+
+    h.cam.mode = CameraMode::ThirdPerson;
+    h.cam.reset(h.mv.eyePos(), 0.0f);
+    h.cam.mode = CameraMode::ThirdPerson;
+    for(int i=0;i<60;i++) h.cam.update(1.0f/120.0f, h.mv, h.tw.world);
+    Vec3 pivot(h.mv.pos.x, h.mv.pos.y + h.cam.boomHeight, h.mv.pos.z);
+    Vec3 toEye = h.cam.eye - pivot;
+    h.check("camera: third person boom sits behind the player", toEye.dot(h.cam.forward()) < -1.0f && toEye.len() > 2.0f,
+            "eye is %.2f m behind, boom length %.2f m of %.2f m", (double)toEye.len(), (double)h.cam.boomActual, (double)h.cam.boomDistance);
+    h.check("camera: look direction is identical in both modes", std::fabs(h.cam.forward().x - 0.0f) < 0.01f && h.cam.forward().z > 0.99f,
+            "third person forward (%.2f %.2f %.2f) at yaw 0", (double)h.cam.forward().x, (double)h.cam.forward().y, (double)h.cam.forward().z);
+  }
+  {
+    // back to the climb wall: the boom must pull in instead of ending up inside it
+    h.setup(Vec3(0.0f,0.05f,29.25f), PI);      // facing -Z, wall behind at z = 30
+    h.cam.mode = CameraMode::ThirdPerson;
+    h.cam.reset(h.mv.eyePos(), PI);
+    h.cam.mode = CameraMode::ThirdPerson;
+    for(int i=0;i<90;i++) h.cam.update(1.0f/120.0f, h.mv, h.tw.world);
+    Vec3 pivot(h.mv.pos.x, h.mv.pos.y + h.cam.boomHeight, h.mv.pos.z);
+    Vec3 toEye = h.cam.eye - pivot;
+    float dist = toEye.len();
+    bool blocked = false;
+    if(dist > 1e-3f){
+      RayHit hit;
+      blocked = h.tw.world.raycast(pivot, toEye/dist, dist - 0.001f, hit);
+    }
+    float gapToWall = cwZ0 - h.cam.eye.z;      // wall face is at z = 30
+    h.check("camera: boom pulls in against a wall", h.cam.boomActual < h.cam.boomDistance - 0.5f,
+            "boom shortened to %.2f m of %.2f m", (double)h.cam.boomActual, (double)h.cam.boomDistance);
+    h.check("camera: camera never ends up inside geometry", !blocked && gapToWall > 0.0f,
+            "eye is %.2f m in front of the wall face, line from the player is %s", (double)gapToWall, blocked ? "BLOCKED" : "clear");
+  }
+  {
+    // the camera must not change how the player moves
+    auto sim=[&](CameraMode m, Vec3& out){
+      h.setup(Vec3(0,0.05f,-6.0f), 0.0f);
+      h.cam.mode = m;
+      bool prevJump=false;
+      for(int i=0;i<240;i++){
+        float t = i/120.0f;
+        InputState in; in.yaw = 0.0f;
+        in.forward = (t < 1.2f) ? 1.0f : 0.0f;
+        in.strafe  = (t > 0.6f && t < 1.0f) ? 1.0f : 0.0f;
+        in.jumpHeld = (std::fmod(t, 0.7f) < 0.2f);
+        in.jumpPressed = in.jumpHeld && !prevJump; prevJump = in.jumpHeld;
+        h.mv.step(in, h.tw.world, 1.0f/120.0f);
+        h.cam.update(1.0f/120.0f, h.mv, h.tw.world);
+      }
+      out = h.mv.pos;
+    };
+    Vec3 a, b;
+    sim(CameraMode::FirstPerson, a);
+    sim(CameraMode::ThirdPerson, b);
+    h.check("camera: player path is identical in both modes", (a-b).len() < 1e-6f,
+            "delta between first and third person %.9f m", (double)(a-b).len());
+  }
+
+  // ================================================= 11. feel measurements
+  h.section("FEEL");
+  {
+    h.setup(Vec3(0,0.05f,-6.0f), 0.0f);
+    float maxSpeed = h.mv.cfg.maximumGroundSpeed;
+    float t95 = -1.0f;
+    h.run(1.2f, 0.0f, [](float, InputState& in){ in.forward=1.0f; },
+      [&](float t){ if(t95 < 0.0f && speedH(h.mv) >= maxSpeed*0.95f) t95 = t; });
+    h.check("feel: time to 95% of full speed", t95 > 0.0f && t95 < 0.20f, "%.0f ms to %.2f m/s", (double)(t95*1000.0f), (double)(maxSpeed*0.95f));
+
+    h.setup(Vec3(0,0.05f,-6.0f), 0.0f);
+    h.run(1.0f, 0.0f, [](float, InputState& in){ in.forward=1.0f; });
+    float before = speedH(h.mv);
+    Vec3 p0 = h.mv.pos;
+    float stopT = -1.0f;
+    h.run(1.0f, 0.0f, [](float, InputState&){}, [&](float t){ if(stopT < 0.0f && speedH(h.mv) < 0.10f) stopT = t; });
+    float stopDist = (h.mv.pos - p0).len();
+    h.check("feel: time to stop", stopT > 0.0f && stopT < 0.25f, "%.0f ms from %.2f m/s", (double)(stopT*1000.0f), (double)before);
+    h.check("feel: distance to stop", stopDist < 0.60f, "%.2f m of slide after letting go", (double)stopDist);
+
+    // direction reversal: how long to actually go the other way
+    h.setup(Vec3(0,0.05f,-6.0f), 0.0f);
+    h.run(1.0f, 0.0f, [](float, InputState& in){ in.forward=1.0f; });
+    float revT = -1.0f;
+    h.run(0.6f, 0.0f, [](float, InputState& in){ in.forward=-1.0f; },
+      [&](float t){ if(revT < 0.0f && h.mv.vel.z < -1.0f) revT = t; });
+    h.check("feel: 180 degree reversal takes", revT > 0.0f && revT < 0.25f, "%.0f ms to reverse a full run", (double)(revT*1000.0f));
+
+    // air authority: speed gained in 0.2 s of input, air vs ground
+    h.setup(Vec3(0,0.05f,-6.0f), 0.0f);
+    h.run(0.20f, 0.0f, [](float, InputState& in){ in.forward=1.0f; });
+    float groundGain = speedH(h.mv);
+    h.setup(Vec3(0,8.0f,-6.0f), 0.0f, false);
+    h.run(0.20f, 0.0f, [](float, InputState& in){ in.forward=1.0f; });
+    float airGain = speedH(h.mv);
+    h.check("feel: air control authority", airGain > groundGain*0.55f,
+            "%.2f m/s gained in 0.2 s in the air vs %.2f m/s on the ground = %.0f%% of ground authority",
+            (double)airGain, (double)groundGain, (double)(100.0f*airGain/std::max(0.01f,groundGain)));
+
+    // mid-air correction: jump forward, then reverse at the apex
+    auto jumpSim=[&](bool reverse, Vec3& landing){
+      h.setup(Vec3(0,0.05f,-6.0f), 0.0f);
+      bool prev=false;
+      float apexT = -1.0f;
+      for(int i=0;i<(int)(2.0f*120.0f);i++){
+        float t=i/120.0f;
+        InputState in; in.yaw=0.0f;
+        bool air = !h.mv.grounded;
+        in.forward = (!air) ? 1.0f : (reverse ? -1.0f : 0.0f);
+        in.jumpHeld = (t < 0.10f);
+        in.jumpPressed = in.jumpHeld && !prev; prev = in.jumpHeld;
+        h.mv.step(in, h.tw.world, 1.0f/120.0f);
+        if(apexT < 0.0f && t > 0.2f && h.mv.vel.y < 0.0f) apexT = t;
+        if(t > apexT + 0.02f && apexT > 0.0f && h.mv.grounded){ landing = h.mv.pos; return; }
+      }
+      landing = h.mv.pos;
+    };
+    Vec3 landA, landB;
+    jumpSim(false, landA);
+    jumpSim(true, landB);
+    float corrected = (landA - landB).flat().len();
+    h.check("feel: can correct a jump mid air", corrected > 1.0f,
+            "%.2f m of landing-point change from holding back through the flight", (double)corrected);
+
+    // detection windows, from the configured reach and the measured sprint speed
+    float sprint = h.mv.cfg.maximumGroundSpeed * h.mv.cfg.sprintMultiplier;
+    float wallMs = 1000.0f * h.mv.cfg.wallDetectionDistance / sprint;
+    float vaultMs = 1000.0f * (h.mv.cfg.collisionRadius + 0.45f) / sprint;
+    float ledgeMs = 1000.0f * (h.mv.cfg.ledgeGrabMaxRel - h.mv.cfg.ledgeGrabMinRel) * h.mv.cfg.standHeight / sprint;
+    h.check("feel: detection windows are generous", wallMs > 40.0f && vaultMs > 40.0f && ledgeMs > 80.0f,
+            "wall %.0f ms (+%.0f ms wall coyote), vault %.0f ms, ledge %.0f ms at %.2f m/s",
+            (double)wallMs, (double)(h.mv.cfg.wallCoyoteTime*1000.0f), (double)vaultMs, (double)ledgeMs, (double)sprint);
   }
 
   // ================================================= summary

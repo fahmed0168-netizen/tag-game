@@ -5,6 +5,8 @@
 
 namespace tag {
 
+enum class CameraMode { FirstPerson = 0, ThirdPerson = 1 };
+
 class CameraController {
 public:
   float yaw = 0.0f;          // radians
@@ -19,6 +21,10 @@ public:
   bool landingFeedbackEnabled = true;
   bool fovEffectsEnabled = true;
   Vec3 eye{0,1.5f,0};
+  Vec3 viewOrigin{0,1.5f,0};   // anchor for the hands: the eye in first person, the head in third person
+  CameraMode mode = CameraMode::FirstPerson;
+  float boomDistance = 3.6f, boomHeight = 1.55f, boomShoulder = 0.45f, boomPadding = 0.30f;
+  float boomActual = 3.6f;     // current boom length after the wall pull-in
 
   void reset(Vec3 startEye, float startYaw);
   void addMouse(float dx, float dy);

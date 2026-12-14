@@ -5,6 +5,8 @@ namespace tag {
 
 void CameraController::reset(Vec3 startEye, float startYaw){
   eye = startEye; yaw = startYaw; pitch = 0; dip=0; dipVel=0; jumpKick=0; bobPhase=0;
+  boomActual = boomDistance;
+  viewOrigin = startEye;
 }
 
 void CameraController::addMouse(float dx, float dy){
@@ -55,7 +57,6 @@ void CameraController::update(float dt, const MovementController& player, const 
 
   // ---- head bob ----
   float speedH = player.tel.speedH;
-  float target = player.eyePos().y;
   float bobY = 0.0f, bobX = 0.0f;
   if(headBobEnabled && player.grounded && speedH > 0.6f){
     bobPhase += dt * (4.2f + speedH * 0.75f);
@@ -66,23 +67,50 @@ void CameraController::update(float dt, const MovementController& player, const 
     bobPhase = damp(bobPhase, 0.0f, 6.0f, dt);
   }
 
-  Vec3 targetEye(player.pos.x, target, player.pos.z);
   Vec3 r = right();
-  targetEye += r * bobX;
-  targetEye.y += bobY + dip;
+  Vec3 f = forward();
 
-  // ---- keep the eye out of geometry ----
-  Vec3 from(player.pos.x, player.pos.y + player.height*0.45f, player.pos.z);
-  Vec3 to = targetEye;
-  Vec3 d = to - from;
-  float len = d.len();
-  if(len > 1e-4f){
-    RayHit hit;
-    if(world.raycast(from, d / len, len + 0.05f, hit)){
-      to = hit.point + hit.normal * 0.08f;
+  if(mode == CameraMode::FirstPerson){
+    Vec3 targetEye(player.pos.x, player.eyePos().y, player.pos.z);
+    targetEye += r * bobX;
+    targetEye.y += bobY + dip;
+
+    // ---- keep the eye out of geometry ----
+    Vec3 from(player.pos.x, player.pos.y + player.height*0.45f, player.pos.z);
+    Vec3 to = targetEye;
+    Vec3 d = to - from;
+    float len = d.len();
+    if(len > 1e-4f){
+      RayHit hit;
+      if(world.raycast(from, d / len, len + 0.05f, hit)){
+        to = hit.point + hit.normal * 0.08f;
+      }
     }
+    eye = Vec3(damp(eye.x, to.x, smoothing, dt), damp(eye.y, to.y, smoothing, dt), damp(eye.z, to.z, smoothing, dt));
+    viewOrigin = eye;
+    boomActual = boomDistance;
+  } else {
+    // ---- third person: orbit boom behind the player ----
+    // The eye position is recomputed from the player position every frame, so the
+    // camera never adds lag to the movement. Only the boom length is smoothed, and
+    // only when it extends: a wall pulls the camera in immediately.
+    Vec3 pivot(player.pos.x, player.pos.y + boomHeight, player.pos.z);
+    Vec3 ideal = pivot - f * boomDistance + r * boomShoulder;
+    Vec3 dir = ideal - pivot;
+    float len = dir.len();
+    if(len < 1e-3f){ dir = Vec3(0,0,-1); len = 0.5f; }
+    dir = dir / len;
+
+    float allowed = len;
+    RayHit hit;
+    if(world.raycast(pivot, dir, len + 0.05f, hit)){
+      allowed = clampf(hit.t - boomPadding, 0.35f, len);
+    }
+    if(allowed < boomActual) boomActual = allowed;                 // pull in at once
+    else boomActual = damp(boomActual, allowed, 9.0f, dt);         // extend smoothly
+    eye = pivot + dir * boomActual;
+    viewOrigin = player.eyePos();
   }
-  eye = Vec3(damp(eye.x, to.x, smoothing, dt), damp(eye.y, to.y, smoothing, dt), damp(eye.z, to.z, smoothing, dt));
 
   // ---- field of view ----
   float fovTarget = baseFov;

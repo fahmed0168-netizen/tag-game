@@ -1,6 +1,6 @@
 # TAG GAME - Phase 1 + 2 report (pure C++, no engine)
 
-Build v0.2.1: `TAG-GAME.exe`, PE32+ x86-64 GUI, statically linked (imports: KERNEL32, USER32, GDI32, OPENGL32, msvcrt). Source: `tag-game-src.zip`.
+Build v0.3.0: `TAG-GAME.exe`, PE32+ x86-64 GUI, statically linked (imports: KERNEL32, USER32, GDI32, OPENGL32, msvcrt). Source: `tag-game-src.zip`.
 
 ## What was built
 
@@ -12,7 +12,7 @@ Collision is a vertical capsule against axis-aligned boxes and inclined planes, 
 
 ## How it was verified
 
-Everything below was executed, not assumed. The suite drives the real controller against the real course at the real timestep and asserts measured values: **50 passed, 0 failed** (full log in `selftest.log`).
+Everything below was executed, not assumed. The suite drives the real controller against the real course at the real timestep and asserts measured values: **63 passed, 0 failed** (50 movement and input checks, 6 camera checks, 7 feel measurements) (full log in `selftest.log`).
 
 | Check | Measured |
 |---|---|
@@ -72,6 +72,75 @@ Proven by scripted input, not by reading the diff:
 Screenshots in the zip: `26/27-strafe-right.png` (position 0.00 -> -1.70 on the HUD while
 facing +Z), `28-look-forward.png`, `29-look-mouse-right.png` (the ramp slides left and the
 stairs come to the centre), `30-look-mouse-up.png` (the horizon drops).
+
+
+
+## Movement controller rebuild (v0.3.0)
+
+The previous controller accelerated and braked like a Quake-style shooter: velocity was
+pushed toward the wish speed by an acceleration value, and friction pulled it down when the
+keys were released. It was correct and it measured fine, and it still felt like the game was
+fighting the player. So the horizontal control was replaced rather than re-tuned.
+
+The new model blends the horizontal velocity *vector* toward the wish velocity with short
+time constants, instead of accumulating acceleration:
+
+- **Ground**: one fast blend. Direction changes and speed changes land in a couple of frames.
+- **Letting go**: a hard settle, not a slide. Sliding is a move of its own now.
+- **Above the cap**: speed that arrives from a jump or a wall jump bleeds slowly, so momentum
+  survives between contacts instead of being clipped off on landing.
+- **Air**: the same blend with a softer constant, which gives real authority to correct a jump.
+- **Vector blending** is what makes a 180 degree reversal work at all: a direction-only blend
+  approaches zero asymptotically and never actually reverses. That was measured and fixed.
+
+Detection got more generous and then commits: the wall probe reaches 0.60 m, a wall jump is
+still accepted 120 ms after the wall leaves the probe, the ledge window widened to 0.30-1.25
+body heights and accepts grabs while still rising, and the vault accepts obstacles from 3 m/s.
+
+### Before and after, measured
+
+`tuningPreset = 0` is the new default; `1` is the softer v0.2.1 feel, kept in the file so
+nothing is lost. Both columns come from the same 63-check suite.
+
+| Measure | Before (v0.2.1 feel, preset 1) | After (v0.3.0 default) |
+|---|---|---|
+| Time to 95% of full speed | 250 ms | **100 ms** |
+| Time to stop from full speed | 425 ms | **167 ms** |
+| Distance to stop | 0.63 m | **0.23 m** |
+| 180 degree reversal | 75 ms | **33 ms** |
+| Air authority vs ground | 68% | **85%** |
+| Mid-air correction of a jump | 1.77 m | **2.50 m** |
+| Wall jump window at sprint | 64 ms + 120 ms coyote | 64 ms + 120 ms coyote |
+| Vault window at sprint | 84 ms | 84 ms |
+| Ledge grab window at sprint | 182 ms | 182 ms |
+
+Speed after a single physics frame is 1.46 m/s, so the control is immediate without being a
+teleport to full speed. The suite passes 63 of 63 on the default preset. Preset 1 fails the
+four responsive targets by design, which is what makes the two columns meaningful.
+
+## Third person camera (v0.3.0)
+
+V toggles between first and third person; `thirdPerson = 1` in `movement.cfg` starts in
+third. It is an orbit boom behind the player: the eye is recomputed from the player position
+every frame, so it adds no lag and cannot fight the controller, and only the boom *length* is
+smoothed, and only when it extends. A wall pulls it in at once.
+
+| Check | Measured |
+|---|---|
+| First person eye at the head | 0.042 m from the head position |
+| Third person boom behind the player | 3.63 m behind, boom 3.63 m of 3.60 m |
+| Boom pulls in against a wall | shortened to 0.46 m of 3.60 m |
+| Camera never inside geometry | eye 0.30 m in front of the wall face, line from the player clear |
+| Look direction identical in both modes | forward (0.00 0.00 1.00) at yaw 0 |
+| Player path identical in both modes | delta 0.000000000 m over a scripted 2 s run |
+
+The body is procedural (torso, head, legs, shoes, arms that follow the real hand positions),
+animated from the movement state: leg swing from speed, tucked legs in the air, lowered body
+when sliding, arms reaching where the hand probes are. It is hidden when the boom is shorter
+than 1.15 m, so the camera never sits inside the player's own chest.
+
+Boom distance, height, shoulder offset and collision padding are in `movement.cfg` with
+everything else, and F5 reloads them.
 
 
 ## What is NOT verified

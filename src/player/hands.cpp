@@ -6,7 +6,7 @@ namespace tag {
 void HandController::update(float dt, const MovementController& player, const CameraController& cam,
                             const CollisionWorld& world, const InputState& in, float bobPhase){
   (void)player; (void)in;
-  Vec3 eye = cam.eye;
+  Vec3 eye = cam.viewOrigin;
   Vec3 f = cam.forward();
   Vec3 r = cam.right();
   Vec3 up(0.0f, 1.0f, 0.0f);

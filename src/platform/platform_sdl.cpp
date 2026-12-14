@@ -59,7 +59,7 @@ public:
     auto set=[&](int kid, SDL_Scancode sc){ in.down[kid] = ks[sc] != 0; };
     set(KEY_W, SDL_SCANCODE_W); set(KEY_A, SDL_SCANCODE_A); set(KEY_S, SDL_SCANCODE_S); set(KEY_D, SDL_SCANCODE_D);
     set(KEY_SPACE, SDL_SCANCODE_SPACE); set(KEY_LSHIFT, SDL_SCANCODE_LSHIFT); set(KEY_LCTRL, SDL_SCANCODE_LCTRL);
-    set(KEY_LALT, SDL_SCANCODE_LALT); set(KEY_E, SDL_SCANCODE_E); set(KEY_ESC, SDL_SCANCODE_ESCAPE);
+    set(KEY_LALT, SDL_SCANCODE_LALT); set(KEY_E, SDL_SCANCODE_E); set(KEY_V, SDL_SCANCODE_V); set(KEY_ESC, SDL_SCANCODE_ESCAPE);
     set(KEY_TAB, SDL_SCANCODE_TAB); set(KEY_R, SDL_SCANCODE_R);
     set(KEY_UP, SDL_SCANCODE_UP); set(KEY_DOWN, SDL_SCANCODE_DOWN);
     set(KEY_LEFT, SDL_SCANCODE_LEFT); set(KEY_RIGHT, SDL_SCANCODE_RIGHT);
@@ -86,6 +86,7 @@ private:
       case SDL_SCANCODE_LCTRL: return KEY_LCTRL;
       case SDL_SCANCODE_LALT: return KEY_LALT;
       case SDL_SCANCODE_E: return KEY_E;
+      case SDL_SCANCODE_V: return KEY_V;
       case SDL_SCANCODE_ESCAPE: return KEY_ESC;
       case SDL_SCANCODE_TAB: return KEY_TAB;
       case SDL_SCANCODE_F1: return KEY_F1;

@@ -2,6 +2,7 @@
 #include "../core/log.h"
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <cstdlib>
 #include <cmath>
 
@@ -28,29 +29,93 @@ const char* moveStateName(MoveState s){
   X(coyoteTime) X(jumpBufferTime) X(jumpCooldown) X(wallJumpCooldown) X(wallJumpSameWallTime) \
   X(wallJumpUpImpulse) X(slideMinSpeed) X(slideBoost) X(slideExitSpeed) X(maxSlopeAngleDeg) \
   X(stepHeight) X(ledgeGrabMinRel) X(ledgeGrabMaxRel) X(ledgeGrabMaxRise) X(vaultMinHeight) X(vaultMaxHeight) \
-  X(vaultDuration) X(vaultArcHeight) X(vaultMinSpeed)
+  X(vaultDuration) X(vaultArcHeight) X(vaultMinSpeed) \
+  X(groundRiseRate) X(groundSteerRate) X(groundStopRate) X(groundOverspeedRate) \
+  X(airRiseRate) X(airSteerRate) X(airStopRate) X(airOverspeedRate) X(wallCoyoteTime) \
+  X(boomDistance) X(boomHeight) X(boomShoulder) X(boomPadding) X(tuningPreset)
 
-#define TAG_SETTINGS_BOOLS(X) X(handPropulsion) X(invertMouseX) X(invertMouseY)
+#define TAG_SETTINGS_BOOLS(X) X(handPropulsion) X(invertMouseX) X(invertMouseY) X(thirdPerson)
+
+// Two tuning presets. Both sets of values ship in the file; the preset line picks
+// which one is in force, and any value written explicitly in the file still wins.
+void MovementSettings::applyPreset(int preset){
+  if(preset == 1){
+    // softer: the feel shipped in v0.2.1, kept so nothing is lost
+    groundRiseRate = 12.0f; groundSteerRate = 14.0f; groundStopRate = 10.0f; groundOverspeedRate = 2.0f;
+    airRiseRate = 4.0f; airSteerRate = 5.0f; airStopRate = 0.6f; airOverspeedRate = 0.6f;
+    maximumGroundSpeed = 6.6f; maximumAirSpeed = 7.4f; slideFriction = 7.0f;
+    coyoteTime = 0.13f; jumpBufferTime = 0.15f; jumpImpulse = 6.9f;
+  } else {
+    // responsive (default): control is immediate, momentum comes from jumps and walls
+    groundRiseRate = 30.0f; groundSteerRate = 34.0f; groundStopRate = 26.0f; groundOverspeedRate = 2.5f;
+    airRiseRate = 7.0f; airSteerRate = 9.0f; airStopRate = 0.8f; airOverspeedRate = 0.8f;
+    maximumGroundSpeed = 7.0f; maximumAirSpeed = 8.5f; slideFriction = 15.0f;
+    coyoteTime = 0.16f; jumpBufferTime = 0.18f; jumpImpulse = 7.2f;
+  }
+}
+
+static bool isPresetField(const char* key){
+  static const char* names[] = {
+    "groundAcceleration","groundFriction","airAcceleration","maximumAirSpeed",
+    "slideFriction","coyoteTime","jumpBufferTime","jumpImpulse"
+  };
+  for(const char* n : names) if(!strcmp(key,n)) return true;
+  return false;
+}
 
 bool MovementSettings::loadFromFile(const char* path){
   FILE* f = fopen(path, "r");
   if(!f){ logLine("[cfg] %s not found, using built-in defaults", path); return false; }
-  char line[512];
-  int applied=0, unknown=0;
-  while(fgets(line, sizeof(line), f)){
-    char* hash = strchr(line, '#'); if(hash) *hash=0;
-    char key[128]; float val;
-    if(sscanf(line, " %127[^= \t] = %f", key, &val) != 2) continue;
-    bool matched=false;
-#define X(name) if(!strcmp(key,#name)){ name = val; matched=true; }
-    TAG_SETTINGS_FLOATS(X)
-#undef X
-#define X(name) if(!strcmp(key,#name)){ name = (val != 0.0f); matched=true; }
-    TAG_SETTINGS_BOOLS(X)
-#undef X
-    if(matched) ++applied; else { ++unknown; logLine("[cfg] unknown key '%s'", key); }
+  std::string text;
+  {
+    char buf[4096];
+    size_t n;
+    while((n = fread(buf,1,sizeof(buf),f)) > 0) text.append(buf, n);
   }
   fclose(f);
+
+  // pass 1: which preset?
+  int preset = (int)tuningPreset;
+  {
+    size_t pos = 0;
+    while(pos < text.size()){
+      size_t eol = text.find('\n', pos);
+      if(eol == std::string::npos) eol = text.size();
+      std::string line = text.substr(pos, eol-pos);
+      pos = eol + 1;
+      size_t hash = line.find('#');
+      if(hash != std::string::npos) line = line.substr(0, hash);
+      char key[128]; float val;
+      if(sscanf(line.c_str(), " %127[^= \t] = %f", key, &val) == 2 && !strcmp(key,"tuningPreset")) preset = (int)val;
+    }
+  }
+  applyPreset(preset);
+  tuningPreset = (float)preset;
+  logLine("[cfg] tuning preset %d (%s)", preset, preset==1 ? "momentum, the original feel" : "responsive");
+
+  // pass 2: every explicit value in the file overrides the preset
+  int applied=0, unknown=0;
+  {
+    size_t pos = 0;
+    while(pos < text.size()){
+      size_t eol = text.find('\n', pos);
+      if(eol == std::string::npos) eol = text.size();
+      std::string line = text.substr(pos, eol-pos);
+      pos = eol + 1;
+      size_t hash = line.find('#');
+      if(hash != std::string::npos) line = line.substr(0, hash);
+      char key[128]; float val;
+      if(sscanf(line.c_str(), " %127[^= \t] = %f", key, &val) != 2) continue;
+      bool matched=false;
+#define X(name) if(!strcmp(key,#name)){ name = val; matched=true; }
+      TAG_SETTINGS_FLOATS(X)
+#undef X
+#define X(name) if(!strcmp(key,#name)){ name = (val != 0.0f); matched=true; }
+      TAG_SETTINGS_BOOLS(X)
+#undef X
+      if(matched) ++applied; else { ++unknown; logLine("[cfg] unknown key '%s'", key); }
+    }
+  }
   logLine("[cfg] loaded %s: %d values applied, %d unknown keys", path, applied, unknown);
   return true;
 }
@@ -58,11 +123,23 @@ bool MovementSettings::loadFromFile(const char* path){
 bool MovementSettings::saveToFile(const char* path) const {
   FILE* f = fopen(path, "w");
   if(!f) return false;
-  fprintf(f, "# TAG GAME movement tuning. Edit and press F5 in game to reload.\n");
-#define X(name) fprintf(f, "%-24s = %.4f\n", #name, (double)name);
+  fprintf(f, "# TAG GAME settings. Edit, save, press F5 in game to reload.\n");
+  fprintf(f, "#\n");
+  fprintf(f, "# tuningPreset picks the movement feel:\n");
+  fprintf(f, "#   0 = responsive (default): groundAcceleration 62, groundFriction 46,\n");
+  fprintf(f, "#       airAcceleration 32, maximumAirSpeed 8.4, slideFriction 15,\n");
+  fprintf(f, "#       coyoteTime 0.16, jumpBufferTime 0.18, jumpImpulse 7.0\n");
+  fprintf(f, "#   1 = momentum (the original v0.2.1 feel): groundAcceleration 34,\n");
+  fprintf(f, "#       groundFriction 26, airAcceleration 16, maximumAirSpeed 7.4,\n");
+  fprintf(f, "#       slideFriction 7, coyoteTime 0.13, jumpBufferTime 0.15, jumpImpulse 6.9\n");
+  fprintf(f, "# Any of those eight values written explicitly below overrides the preset.\n");
+  fprintf(f, "#\n");
+  fprintf(f, "# thirdPerson = 1 starts in third person; V switches in game.\n");
+  fprintf(f, "tuningPreset             = %d\n", (int)tuningPreset);
+#define X(name) if(strcmp(#name,"tuningPreset")!=0) fprintf(f, "%-24s = %.4f\n", #name, (double)name);
   TAG_SETTINGS_FLOATS(X)
 #undef X
-#define X(name) fprintf(f, "%-24s = %d\n", #name, name?1:0);
+#define X(name) if(!isPresetField(#name)) fprintf(f, "%-24s = %d\n", #name, name?1:0);
   TAG_SETTINGS_BOOLS(X)
 #undef X
   fclose(f);
@@ -110,6 +187,49 @@ void MovementController::accelerateToward(Vec3 wishDir, float wishSpeed, float a
   vel.z += wishDir.z * accelSpeed;
 }
 
+// Direction and speed are blended toward the wish velocity. Ground uses short time
+// constants so control is immediate; air is a little softer but still authoritative;
+// speed above the cap (arriving from a jump or a wall jump) bleeds slowly, which is
+// where the momentum lives.
+void MovementController::applyHorizontalControl(Vec3 wishDir, float wishSpeed, bool onGround, float dt){
+  Vec3 velH(vel.x, 0.0f, vel.z);
+  float speed = velH.len();
+  bool hasInput = wishDir.len2() > 1e-6f;
+
+  if(!hasInput){
+    float lambda = onGround ? cfg.groundStopRate : cfg.airStopRate;
+    float ns = damp(speed, 0.0f, lambda, dt);
+    if(speed > 1e-5f){ float k = ns / speed; vel.x *= k; vel.z *= k; }
+    else { vel.x = 0.0f; vel.z = 0.0f; }
+    return;
+  }
+
+  // Blend the velocity VECTOR toward the wish velocity. Vector blending (rather than
+  // blending directions) is what makes a 180 degree reversal happen: the velocity
+  // passes through zero and comes out the other way in a few frames.
+  Vec3 target = wishDir * wishSpeed;
+  float rate = (speed > wishSpeed) ? (onGround ? cfg.groundOverspeedRate : cfg.airOverspeedRate)
+                                   : (onGround ? cfg.groundRiseRate : cfg.airRiseRate);
+  // steering uses its own rate so a direction change is crisp even below the cap
+  float k = 1.0f - std::exp(-rate * dt);
+  Vec3 delta = target - velH;
+  Vec3 newVel = velH + delta * k;
+  // keep a minimum turn response on the ground: nudge the direction each frame too
+  if(speed > 0.5f){
+    Vec3 vdir = velH / speed;
+    float steerK = 1.0f - std::exp(-(onGround ? cfg.groundSteerRate : cfg.airSteerRate) * dt);
+    Vec3 blendedDir = vdir + (wishDir - vdir) * steerK;
+    if(blendedDir.len2() > 1e-6f){
+      Vec3 bd = blendedDir.norm();
+      float mag = newVel.len();
+      // only steer when the blend is not already reversing through zero
+      if(mag > 0.25f && newVel.dot(bd) > 0.0f) newVel = bd * mag;
+    }
+  }
+  vel.x = newVel.x;
+  vel.z = newVel.z;
+}
+
 void MovementController::detectWalls(const CollisionWorld& world, const InputState& in){
   wall = WallInfo();
   float best = cfg.wallDetectionDistance;
@@ -134,6 +254,10 @@ void MovementController::detectWalls(const CollisionWorld& world, const InputSta
       wall.surface = hit.surface;
       wall.topY = colliderTopY(world, hit.collider, hit.point);
     }
+  }
+  if(wall.contact){
+    wallContactTimer = cfg.wallCoyoteTime;      // generous window after leaving the wall
+    lastWallNormalStored = wall.normal;
   }
 }
 
@@ -275,13 +399,16 @@ void MovementController::tryJump(const InputState& in, const CollisionWorld& wor
 void MovementController::tryWallJump(const InputState& in){
   (void)in;
   if(jumpBufferTimer <= 0.0f) return;
-  if(grounded || !wall.contact) return;
+  if(grounded) return;
+  bool touching = wall.contact;
+  if(!touching && wallContactTimer <= 0.0f) return;   // neither touching nor inside the grace window
   if(wallJumpCooldownTimer > 0.0f) return;
-  bool differentWall = lastWallJumpNormal.dot(wall.normal) < 0.7f;
+  Vec3 wallN = touching ? wall.normal : lastWallNormalStored;
+  bool differentWall = lastWallJumpNormal.dot(wallN) < 0.7f;
   bool waited = wallJumpTimer > cfg.wallJumpSameWallTime;
   if(!differentWall && !waited) return;   // anti-spam: no infinite jumps off the same face
 
-  Vec3 n = wall.normal;
+  Vec3 n = wallN;
   // keep the momentum that runs along the wall, drop the part into it
   float vn = vel.dot(n);
   Vec3 tangential = vel - n*vn;
@@ -446,6 +573,7 @@ void MovementController::step(const InputState& in, const CollisionWorld& world,
   jumpCooldownTimer = std::max(0.0f, jumpCooldownTimer - dt);
   wallJumpCooldownTimer = std::max(0.0f, wallJumpCooldownTimer - dt);
   wallJumpTimer += dt;
+  wallContactTimer = std::max(0.0f, wallContactTimer - dt);
   ledgeCooldownTimer = std::max(0.0f, ledgeCooldownTimer - dt);
   vaultCooldownTimer = std::max(0.0f, vaultCooldownTimer - dt);
   if(grounded) tel.airTime = 0.0f; else tel.airTime += dt;
@@ -470,7 +598,7 @@ void MovementController::step(const InputState& in, const CollisionWorld& world,
     // ---- wall probes ----
     detectWalls(world, in);
 
-    // ---- wish direction & horizontal acceleration ----
+    // ---- wish direction & horizontal control ----
     Vec3 fwd(std::sin(in.yaw),0,std::cos(in.yaw));
     Vec3 right(-std::cos(in.yaw),0,std::sin(in.yaw));
     Vec3 wish = fwd*in.forward + right*in.strafe;
@@ -479,21 +607,17 @@ void MovementController::step(const InputState& in, const CollisionWorld& world,
     Vec3 wishDir = (wishLen > 1e-4f) ? wish.norm() : Vec3(0,0,0);
 
     float speedScale = 1.0f;
-    if(state == MoveState::Sliding) speedScale = 1.0f;
-    else if(in.crouchHeld) speedScale = cfg.crouchSpeedScale;
+    if(in.crouchHeld && state != MoveState::Sliding) speedScale = cfg.crouchSpeedScale;
 
     if(state == MoveState::WallClimb){
       // climbing owns vertical and horizontal motion
     } else if(grounded){
       float maxSpeed = cfg.maximumGroundSpeed * (in.sprint ? cfg.sprintMultiplier : 1.0f) * speedScale;
-      if(wishLen > 1e-3f) accelerateToward(wishDir, maxSpeed, cfg.groundAcceleration, dt);
-      else applyFriction(cfg.groundFriction, dt);
+      applyHorizontalControl(wishDir, maxSpeed, true, dt);
     } else {
       float maxSpeed = cfg.maximumAirSpeed * (in.sprint ? cfg.sprintMultiplier : 1.0f) * speedScale;
-      if(wishLen > 1e-3f) accelerateToward(wishDir, maxSpeed, cfg.airAcceleration, dt);
-      else applyFriction(cfg.airFriction, dt);
+      applyHorizontalControl(wishDir, maxSpeed, false, dt);
     }
-
     // ---- gravity ----
     if(state != MoveState::WallClimb){
       vel.y -= cfg.gravity * cfg.gravityMultiplier * dt;

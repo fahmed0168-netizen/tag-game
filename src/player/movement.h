@@ -23,11 +23,21 @@ struct MovementSettings {
   float maximumFallSpeed     = 55.0f;   // m/s
   float groundCheckDistance  = 0.22f;   // m
   float collisionRadius      = 0.34f;   // m
-  float wallDetectionDistance= 0.45f;   // m
+  float wallDetectionDistance= 0.60f;   // m
   float climbSpeed           = 3.1f;    // m/s
   float wallJumpImpulse      = 6.2f;    // m/s away from the wall
   float slideFriction        = 7.0f;    // m/s^2
   float momentumRetention    = 0.94f;   // 0..1
+  // control rates (1/s time constants): higher is snappier
+  float groundRiseRate       = 30.0f;
+  float groundSteerRate      = 34.0f;
+  float groundStopRate       = 26.0f;
+  float groundOverspeedRate  = 2.5f;
+  float airRiseRate          = 7.0f;
+  float airSteerRate         = 9.0f;
+  float airStopRate          = 0.8f;
+  float airOverspeedRate     = 0.8f;
+  float wallCoyoteTime       = 0.12f;   // grace after leaving a wall, for the wall jump
 
   // --- supporting values ---
   float gravity              = 20.5f;   // m/s^2 base
@@ -48,18 +58,29 @@ struct MovementSettings {
   float slideExitSpeed       = 2.2f;
   float maxSlopeAngleDeg     = 50.0f;
   float stepHeight           = 0.42f;
-  float ledgeGrabMinRel      = 0.42f;   // lip must be at least this * height above the feet
-  float ledgeGrabMaxRel      = 1.10f;   // ...and at most this * height
-  float ledgeGrabMaxRise     = 2.80f;   // do not grab while shooting up past a lip
+  float ledgeGrabMinRel      = 0.30f;   // lip must be at least this * height above the feet
+  float ledgeGrabMaxRel      = 1.25f;   // ...and at most this * height
+  float ledgeGrabMaxRise     = 4.00f;   // do not grab while shooting up past a lip
   float vaultMinHeight       = 0.35f;
   float vaultMaxHeight       = 1.15f;
   float vaultDuration        = 0.32f;
   float vaultArcHeight       = 0.30f;
-  float vaultMinSpeed        = 4.0f;
+  float vaultMinSpeed        = 3.0f;
   bool  handPropulsion       = false;
   bool  invertMouseX         = false;  // flip horizontal look
   bool  invertMouseY         = false;  // flip vertical look
 
+  // --- camera ---
+  bool  thirdPerson          = false;
+  float boomDistance         = 3.60f;  // how far behind the player the boom reaches
+  float boomHeight           = 1.55f;  // pivot height above the feet
+  float boomShoulder         = 0.45f;  // sideways offset of the boom
+  float boomPadding          = 0.30f;  // gap kept between the camera and a wall
+
+  // 0 = responsive (default), 1 = the original looser momentum tuning
+  float tuningPreset         = 0.0f;
+
+  void applyPreset(int preset);
   bool loadFromFile(const char* path);
   bool saveToFile(const char* path) const;
 };
@@ -121,9 +142,15 @@ public:
   // Exposed so tests can drive individual pieces.
   void applyFriction(float decel, float dt);
   void accelerateToward(Vec3 wishDir, float wishSpeed, float accel, float dt);
+  // The movement feel lives here: direction and speed are blended toward the wish
+  // velocity with short time constants, so control is immediate but momentum that
+  // arrives from jumps and wall contacts is not thrown away.
+  void applyHorizontalControl(Vec3 wishDir, float wishSpeed, bool onGround, float dt);
 
 private:
   float coyoteTimer=0, jumpBufferTimer=0, jumpCooldownTimer=0, wallJumpCooldownTimer=0;
+  float wallContactTimer=0;              // grace window after leaving a wall
+  Vec3  lastWallNormalStored{0,0,0};
   float wallJumpTimer=99, ledgeCooldownTimer=0, vaultCooldownTimer=0, slideTimer=0;
   bool jumpCutPending=false;
   Vec3 lastWallJumpNormal{0,0,0};

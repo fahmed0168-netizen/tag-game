@@ -7,6 +7,7 @@
 #include "player/movement.h"
 #include "player/camera.h"
 #include "player/hands.h"
+#include "player/body.h"
 #include "game/testworld.h"
 #include "game/render_helpers.h"
 #include "tests/selftest.h"
@@ -47,6 +48,7 @@ struct App {
   bool showDebug = true;
   bool showHelp = true;
   bool chaseCam = false;
+  float walkPhase = 0.0f;
   double fpsTimer = 0.0;
   int frames = 0;
   float fps = 0.0f;
@@ -54,6 +56,7 @@ struct App {
 };
 
 static void drawArms(App& app, std::vector<SceneVertex>& out){
+  if(app.cam.mode == CameraMode::ThirdPerson) return;   // the body owns the arms in third person
   Vec3 eye = app.cam.eye;
   Vec3 f = app.cam.forward();
   Vec3 r = app.cam.right();
@@ -157,6 +160,11 @@ static void renderFrame(App& app, const std::vector<SceneVertex>& arms){
   Mat4 id;
   r.drawMesh(app.worldMesh, id);
   if(!app.chaseCam) r.drawDynamicTris(arms, id);
+  if(app.cam.mode == CameraMode::ThirdPerson && app.cam.boomActual > 1.15f){
+    std::vector<SceneVertex> body;
+    buildPlayerBody(app.player, app.hands, app.cam.yaw, app.walkPhase, body);
+    r.drawDynamicTris(body, id);
+  }
   if(app.showDebug){
     std::vector<SceneVertex> dbg;
     buildDebugLines(app, dbg);
@@ -269,6 +277,59 @@ struct DemoRunner {
     app.showDebug = dbg;
   }
 
+  void runThirdPersonTest(){
+    bool chase = app.chaseCam;
+    bool dbg = app.showDebug;
+    app.chaseCam = false;
+    app.showDebug = false;
+    app.cam.mode = CameraMode::ThirdPerson;
+    app.player.spawn(Vec3(0,0.05f,-6.0f));
+    app.cam.reset(app.player.eyePos(), 0.0f);
+    app.cam.mode = CameraMode::ThirdPerson;
+    app.cam.boomDistance = app.player.cfg.boomDistance;
+    app.cam.boomHeight = app.player.cfg.boomHeight;
+    app.cam.boomShoulder = app.player.cfg.boomShoulder;
+    app.cam.boomPadding = app.player.cfg.boomPadding;
+    bool prevJump = false;
+    auto shot=[&](const char* name){
+      std::vector<SceneVertex> arms;
+      drawArms(app, arms);
+      renderFrame(app, arms);
+      capture(name);
+      logLine("[demo] third person '%s': boom %.2f m of %.2f m, pos(%.2f %.2f %.2f)", name,
+              (double)app.cam.boomActual, (double)app.cam.boomDistance,
+              (double)app.player.pos.x, (double)app.player.pos.y, (double)app.player.pos.z);
+    };
+    // walking, seen from behind
+    for(int i=0;i<(int)(0.75f*120.0f);i++){
+      float t = i/120.0f;
+      InputState in; in.yaw = 0.0f;
+      in.forward = 1.0f;
+      in.jumpHeld = (t > 0.45f && t < 0.60f);
+      in.jumpPressed = in.jumpHeld && !prevJump; prevJump = in.jumpHeld;
+      app.player.step(in, app.tw.world, FIXED_DT);
+      app.cam.update(FIXED_DT, app.player, app.tw.world);
+      app.hands.update(FIXED_DT, app.player, app.cam, app.tw.world, in, t*8.0f);
+      app.walkPhase += app.player.tel.speedH * FIXED_DT * 2.2f;
+    }
+    shot("third-person-run");
+
+    // back into the wall: the boom has to pull in
+    app.player.spawn(Vec3(0.0f,0.05f,29.25f));
+    app.cam.reset(app.player.eyePos(), PI);
+    app.cam.mode = CameraMode::ThirdPerson;
+    InputState idle; idle.yaw = PI;
+    for(int i=0;i<90;i++){
+      app.player.step(idle, app.tw.world, FIXED_DT);
+      app.cam.update(FIXED_DT, app.player, app.tw.world);
+      app.hands.update(FIXED_DT, app.player, app.cam, app.tw.world, idle, 0.0f);
+    }
+    shot("third-person-wall");
+    app.cam.mode = CameraMode::FirstPerson;
+    app.chaseCam = chase;
+    app.showDebug = dbg;
+  }
+
   void runAll(){
     // 1. acceleration + friction on flat ground
     run("walk-accel", Vec3(0,0.05f,-6), 0.0f, 2.2f, [](float t, InputState& in){
@@ -329,6 +390,9 @@ struct DemoRunner {
 
     // 11. look axes, first person
     runLookTest();
+
+    // 12. third person camera, and the boom against a wall
+    runThirdPersonTest();
   }
 };
 
@@ -353,6 +417,7 @@ static int runInteractive(App& app, AppConfig& cfg){
   if(!app.player.cfg.loadFromFile(cfg.cfgPath)) app.player.cfg.saveToFile(cfg.cfgPath);  // write the defaults out once so every value is tunable from the file
   app.player.spawn(app.tw.spawn);
   app.cam.reset(app.player.eyePos(), app.tw.spawnYaw);
+  app.cam.mode = app.player.cfg.thirdPerson ? CameraMode::ThirdPerson : CameraMode::FirstPerson;
   logLine("[app] world: %d colliders, %d triangles", app.tw.world.count(), app.worldMesh.count/3);
   logLine("[app] GL %s | %s", app.renderer.glVersion(), app.renderer.glRenderer());
 
@@ -378,6 +443,11 @@ static int runInteractive(App& app, AppConfig& cfg){
     if(raw.pressed[KEY_ESC]) break;
     if(raw.pressed[KEY_R]){ app.player.spawn(app.tw.spawn); app.cam.reset(app.player.eyePos(), app.tw.spawnYaw); }
     if(raw.pressed[KEY_F1]) app.showDebug = !app.showDebug;
+    if(raw.pressed[KEY_V]){
+      app.cam.mode = (app.cam.mode == CameraMode::ThirdPerson) ? CameraMode::FirstPerson : CameraMode::ThirdPerson;
+      app.player.cfg.thirdPerson = (app.cam.mode == CameraMode::ThirdPerson);
+      logLine("[app] camera -> %s", app.cam.mode == CameraMode::ThirdPerson ? "third person" : "first person");
+    }
     if(raw.pressed[KEY_F2]){ app.player.cfg.handPropulsion = !app.player.cfg.handPropulsion; app.hands.propulsionEnabled = app.player.cfg.handPropulsion; }
     if(raw.pressed[KEY_F5]) app.player.cfg.loadFromFile(cfg.cfgPath);
     if(raw.pressed[KEY_F12]){
@@ -386,6 +456,10 @@ static int runInteractive(App& app, AppConfig& cfg){
       app.renderer.screenshot(file);
       logLine("[app] screenshot %s", file);
     }
+    app.cam.boomDistance = app.player.cfg.boomDistance;
+    app.cam.boomHeight = app.player.cfg.boomHeight;
+    app.cam.boomShoulder = app.player.cfg.boomShoulder;
+    app.cam.boomPadding = app.player.cfg.boomPadding;
     app.cam.invertMouseX = app.player.cfg.invertMouseX;
     app.cam.invertMouseY = app.player.cfg.invertMouseY;
     if(raw.focus) app.cam.addMouse(raw.mouseDX, raw.mouseDY);
@@ -416,6 +490,7 @@ static int runInteractive(App& app, AppConfig& cfg){
     app.cam.update((float)frameTime, app.player, app.tw.world);
     app.hands.update((float)frameTime, app.player, app.cam, app.tw.world, in, (float)(now*8.0));
     app.hands.applyPropulsion(app.player, in, (float)frameTime);
+    app.walkPhase += app.player.tel.speedH * (float)frameTime * 2.2f;
     if(app.player.pos.y < -25.0f){ app.player.spawn(app.tw.spawn); }
 
     arms.clear();

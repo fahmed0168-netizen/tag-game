@@ -10,7 +10,7 @@ cosmetics, audio and networking come later.
 
 ## Download
 
-Grab `TAG-GAME-v0.2.1-win64.zip` from the [latest release](../../releases/latest),
+Grab `TAG-GAME-v0.3.0-win64.zip` from the [latest release](../../releases/latest),
 unzip it anywhere and run `TAG-GAME.exe`. No installer, no runtime, no .NET, no
 Visual C++ redistributable.
 
@@ -31,6 +31,13 @@ Visual C++ redistributable.
 | F5 | reload `movement.cfg` |
 | F12 | screenshot |
 | Esc | quit |
+
+## Camera
+
+V switches between first and third person. The third person boom collides with the world and
+pulls in rather than clipping; boom distance, height, shoulder offset and padding are in
+`movement.cfg`. In third person the player body is visible and animated from behind, and the
+hands stay attached to it.
 
 ## Input
 
@@ -78,7 +85,7 @@ the real test course at the fixed 120 Hz timestep:
 TAG-GAME.exe --selftest
 ```
 
-50 checks, covering acceleration, friction, jumping, coyote time, jump buffering, air
+63 checks, covering acceleration, friction, jumping, coyote time, jump buffering, air
 control, wall jumping, wall climbing, ledge grabbing, sliding, vaulting, slopes and the hand
 system. See [REPORT.md](REPORT.md) for the measured numbers and for what is not verified.
 
@@ -88,3 +95,4 @@ system. See [REPORT.md](REPORT.md) for the measured numbers and for what is not 
 ![ledge grab](screenshots/17-ledge-grab.png)
 ![vaulting](screenshots/23-vault.png)
 ![looking right](screenshots/29-look-mouse-right.png)
+![third person](screenshots/31-third-person-run.png)
