@@ -3,7 +3,7 @@
 A multiplayer parkour tag game written in **pure C++17 + OpenGL 3.3, with no engine**.
 Windows 64-bit. Built for low-end hardware (NVIDIA GT 210, Core 2 Duo, 8 GB RAM).
 
-This repository currently contains **phases 1 to 7** of the design: a hand-made platform
+This repository contains **phases 1 to 10** of the design: a hand-made platform
 layer and renderer, a complete movement system, the tag gameplay layer (player states,
 server-authoritative tag detection, cooldowns, four game modes, a round manager with a results
 screen, an in-round HUD, and bots), LAN multiplayer with a room-code join, the menu and 3D

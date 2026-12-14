@@ -631,3 +631,61 @@ same numbers, including `walked 29.04 m ... 16 footstep sound(s) fired`.
   has a 0.029-of-peak seam step and would benefit from a short crossfade before it is used as a bed.
 - The release zip carries the WAVs uncompressed, so it is about 63 MB. That is size for quality,
   which matches how he has asked for builds before, but it is big and it is worth knowing.
+
+
+## Phase 9 - what was measured, on what machine
+
+`TAG-GAME.exe --bench 240` runs 240 frames of a real match (7 players, 6 bots, 2 physics steps per
+frame at 120 Hz) and prints frame time, draw calls, physics cost, memory and network bytes. These
+are the numbers from this machine:
+
+```
+machine: OpenGL 4.5 (Core Profile) Mesa 23.2.1 | llvmpipe (LLVM 15.0.7, 256 bits)
+frame time: avg 10.65 ms (93.9 fps), p50 10.00 ms, p95 13.00 ms, max 28.00 ms
+physics:    0.083 ms per frame (0.042 ms per 120 Hz step, 7 players + 6 bots)
+render:     10.563 ms per frame, 8.0 draw calls per frame
+memory:     153,896 KB resident
+network:    0 bytes in an offline match
+```
+
+Network, from a two-process session (`--host --nettest` against a second process):
+client received 95 snapshots at 20.0/s, 2,700 B/s, 135 bytes per snapshot, RTT 312 ms, prediction
+correction average 0.266 m with a 6.485 m worst case, 0 packets lost. Host sent 194 snapshots in 8 s.
+
+**These numbers are this box and not his GT 210.** The renderer here is llvmpipe, a software
+rasteriser on a modern CPU, so 93.9 fps says nothing about a GT 210 except that the frame is
+8 draw calls and the physics step is 0.042 ms. No frame rate on his hardware has been measured,
+claimed or guessed.
+
+He can measure his own machine two ways: the debug overlay (F1) shows a live frame rate, and
+`TAG-GAME.exe --bench 240` prints the same block of numbers for his machine.
+
+## Phase 10 - the honest status table
+
+His four statuses, applied to what is actually in the build:
+
+| area | status | what that means |
+|---|---|---|
+| Platform layer and renderer (OpenGL 3.3, merged static geometry, one shader) | complete and tested | 8 draw calls a frame, 109 selftest checks; tested on llvmpipe only, never on a GT 210 |
+| Movement (acceleration, friction, jump, wall climb, ledge grab, vault, slide, camera) | complete and tested | 100 ms to 95% speed, 167 ms to stop, 0.23 m stop distance, all tunable in movement.cfg with F5 |
+| Tag gameplay (states, tag detection, cooldowns, four modes, rounds, results) | complete and tested | server-authoritative single authority in `TagManager::validate/commit`, bots and humans in the same rules |
+| Bots | complete and tested | 15 Hz decisions, up to 7; bots get a 1.12x speed boost while tagger, which is an AI aid and is stated here rather than hidden |
+| Four maps | complete and tested | 26 of 26 routes walked with the real controller on both builds, `--reach` ships |
+| Menus, lobby, mouse UI, sliders, settings persistence | complete and tested | hover and click proven with synthetic cursor events through the platform queue; a slider drag proven to move the value by exactly what the drag implies and to write movement.cfg |
+| Cosmetics | complete and tested | eight shirt colours, saved to tag-profile.txt, proven visible to a second process in the room |
+| LAN multiplayer, room codes, discovery | implemented but not fully tested | two processes on one machine, never two physical machines; two clients maximum ever in a room; ten-peer untested |
+| Audio | implemented but not fully tested | 18 real CC0 recordings, mixer, SDL and waveOut backends, call sites fire; nothing has been heard on any platform because this machine has no audio device |
+| Stats and progression | partially implemented | three lifetime counters (matches, clean rounds, tags) saved in the profile; no XP, levels, unlocks or challenges |
+| Animation | partially implemented | procedural walk and arm swing driven by real movement; no skeletal or imported animation |
+| Performance tooling | implemented but not fully tested | `--bench`, draw-call counter and the F1 overlay exist; the numbers are this machine's, not his |
+| Internet play, matchmaking, relay | not implemented | LAN only, on purpose, and the UI says LAN only where it matters |
+| Windows packaging | complete and tested | exe built with LLVM-MinGW, selftest/`--reach`/`--audiotest`/`--menutest` all run under Wine; never run on real Windows |
+
+### How to check any of this yourself
+
+```
+TAG-GAME.exe --selftest     # 109 checks, exit code is the number that failed
+TAG-GAME.exe --reach        # 26 routes, exit code is the number that failed
+TAG-GAME.exe --audiotest    # per-sound frames mixed and peak; tells us if his audio device works
+TAG-GAME.exe --bench 240    # frame time, draw calls, physics cost, memory on his machine
+```
