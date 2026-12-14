@@ -212,6 +212,25 @@ static const Vec3 kBotColors[] = {
   {0.65f,0.30f,0.80f},{0.15f,0.80f,0.85f},{0.95f,0.40f,0.65f},{0.88f,0.88f,0.90f}
 };
 
+Vec3 findFreeSpot(const CollisionWorld& world, Vec3 want, float radius, float height){
+  if(!world.capsuleOverlaps(want, radius, height)) return want;
+  for(float lift = 0.1f; lift <= 24.0f; lift += 0.1f){
+    Vec3 p(want.x, want.y + lift, want.z);
+    if(!world.capsuleOverlaps(p, radius, height)) return p;
+  }
+  // deep inside a large block: look outward in a ring as well as up
+  for(float r = 1.0f; r <= 12.0f; r += 1.0f){
+    for(int a = 0; a < 8; ++a){
+      float ang = (float)a * (PI/4.0f);
+      for(float lift = 0.2f; lift <= 6.0f; lift += 0.4f){
+        Vec3 p(want.x + std::sin(ang)*r, want.y + lift, want.z + std::cos(ang)*r);
+        if(!world.capsuleOverlaps(p, radius, height)) return p;
+      }
+    }
+  }
+  return want;
+}
+
 void RoundManager::setup(const CollisionWorld& world, int modeIndex, int botCount, Vec3 spawn, float spawnYaw){
   this->world = &world;
   cfg_.modeIndex = modeIndex;
@@ -232,7 +251,7 @@ void RoundManager::buildParticipants(Vec3 spawn, float spawnYaw){
   Participant local;
   local.id = 0; local.isBot = false; local.isLocal = true;
   local.name = "YOU"; local.shirt = Vec3(0.18f, 0.42f, 0.90f);
-  local.spawn = spawn; local.spawnYaw = spawnYaw;
+  local.spawn = world ? findFreeSpot(*world, spawn, 0.34f, 1.80f) : spawn; local.spawnYaw = spawnYaw;
   players_.push_back(local);
 
   const Vec3 ring[] = {
@@ -246,7 +265,8 @@ void RoundManager::buildParticipants(Vec3 spawn, float spawnYaw){
     b.name = kBotNames[i % 7];
     b.shirt = kBotColors[i % 7];
     Vec3 off = ring[i % 7];
-    b.spawn = Vec3(spawn.x + off.x, spawn.y, spawn.z + off.z);
+    Vec3 want(spawn.x + off.x, spawn.y, spawn.z + off.z);
+    b.spawn = world ? findFreeSpot(*world, want, 0.34f, 1.80f) : want;
     b.spawnYaw = spawnYaw;
     players_.push_back(b);
   }
@@ -297,7 +317,8 @@ void RoundManager::addBot(){
   b.name = kBotNames[(b.id-1) % 7];
   b.shirt = kBotColors[(b.id-1) % 7];
   Vec3 off(2.5f * (float)((b.id % 5) - 2), 0, 2.5f * (float)((b.id % 3) - 1));
-  b.spawn = Vec3(spawn_.x + off.x, spawn_.y, spawn_.z + off.z);
+  Vec3 want(spawn_.x + off.x, spawn_.y, spawn_.z + off.z);
+  b.spawn = world ? findFreeSpot(*world, want, 0.34f, 1.80f) : want;
   b.spawnYaw = spawnYaw_;
   b.move.cfg = players_[0].move.cfg;
   b.move.spawn(b.spawn);

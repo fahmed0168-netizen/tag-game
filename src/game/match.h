@@ -139,6 +139,10 @@ struct MatchResults {
   std::vector<std::string> lines;   // one per player, already ordered by placement
 };
 
+// Finds a spot near `want` where a standing body of this size fits: raises the point until the
+// capsule is free, then returns it. A spawn point inside geometry is a player who cannot move.
+Vec3 findFreeSpot(const CollisionWorld& world, Vec3 want, float radius, float height);
+
 class RoundManager {
 public:
   void setup(const CollisionWorld& world, int modeIndex, int botCount, Vec3 spawn, float spawnYaw);

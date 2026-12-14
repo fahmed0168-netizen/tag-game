@@ -88,6 +88,7 @@ struct MovementSettings {
   void applyPreset(int preset);
   bool loadFromFile(const char* path);
   bool saveToFile(const char* path) const;
+  void validate();      // clamp every tunable into a range the game can actually run with
 };
 
 struct InputState {
@@ -133,6 +134,9 @@ public:
   MoveTelemetry tel;
 
   void spawn(Vec3 p);
+  // Below this the player is considered out of the world and is put back at the last spawn point.
+  float killPlaneY = -25.0f;
+  Vec3 lastSpawn{0,0,0};
   void step(const InputState& in, const CollisionWorld& world, float dt);
 
   // helpers used by camera / hands / tests

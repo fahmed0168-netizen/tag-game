@@ -14,6 +14,7 @@
 #include "net/discovery.h"
 #include "game/lobby.h"
 #include "game/maps.h"
+#include "tests/abuse.h"
 #include "audio/audio.h"
 #include "ui/menu.h"
 #include "game/render_helpers.h"
@@ -61,6 +62,7 @@ struct AppConfig {
   int  shirtOverride = -1;      // --shirt N: set and save the cosmetic, exactly as the menu does
   float forceEnd = 0.0f;        // --forceend N: end the round after N seconds, for the stats test
   bool menuTest = false;        // --menutest: drive the menu with synthetic mouse events
+  bool abuse = false;           // --abuse: run the hostile battery and exit
   bool uiProbe = false;         // --uiprobe X Y: print the logical cursor position and the row it hits
   int  uiProbeX = 0, uiProbeY = 0;
   bool audioTest = false;       // --audiotest: open the device, play every sound once, report
@@ -2870,6 +2872,7 @@ int runApp(int argc, char** argv){
     else if(!strcmp(argv[i],"--forceend") && i+1<argc) cfg.forceEnd = (float)atof(argv[++i]);
     else if(!strcmp(argv[i],"--menutest")) cfg.menuTest = true;
     else if(!strcmp(argv[i],"--audiotest")) cfg.audioTest = true;
+    else if(!strcmp(argv[i],"--abuse")) cfg.abuse = true;
     else if(!strcmp(argv[i],"--uiprobe") && i+2<argc){ cfg.uiProbe = true; cfg.uiProbeX = atoi(argv[++i]); cfg.uiProbeY = atoi(argv[++i]); }
     else if(!strcmp(argv[i],"--bench") && i+1<argc) cfg.benchFrames = atoi(argv[++i]);
     else if(!strcmp(argv[i],"--bots") && i+1<argc) cfg.botCount = atoi(argv[++i]);
@@ -2893,6 +2896,12 @@ int runApp(int argc, char** argv){
   }
   logInit(cfg.logPath);
   logLine("TAG GAME build %s %s", __DATE__, __TIME__);
+  if(cfg.abuse){
+    int fails = runAbuseTests();
+    logLine("ABUSE RESULT: %d failed scenarios", fails);
+    logShutdown();
+    return fails;
+  }
   if(cfg.reach){
     int fails = runReachabilityTests(true);
     logLine("REACH RESULT: %d failed routes", fails);

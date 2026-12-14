@@ -750,3 +750,49 @@ uses. Wine could not have shown either bug.
 - If the mapping is still wrong on his machine, `TAG-GAME.exe --uiprobe 300 200` prints the
   position it received, the logical position it computed and the row it hit, and that one line
   says which part is off.
+
+
+## v1.0.2 - the bug hunt
+
+He asked for a bug hunt rather than a test run, on the grounds that everything passed while he found
+two real bugs in an hour. That was the right call: the suite covered the paths I thought of. This
+pass attacks the build instead - `--abuse` runs sixteen hostile scenarios through the real code.
+
+### Found and fixed
+
+| # | what it was | how to reproduce | fixed | how the fix was verified |
+|---|---|---|---|---|
+| 1 | **Fall out of the world and you fall forever.** Sprint off any map edge and keep falling: y = -455 after 10 s, no way back without restarting. | `--abuse`, or sprint off the edge of any map | yes: a kill plane at y = -25 puts the player back at their last spawn with velocity cleared | the fall and edge scenarios pass on both builds |
+| 2 | **Spawn inside geometry leaves a stuck player.** 9 of 85 sampled spawn points stayed inside a collider and 26 fell out of the world. | place a body at the centre of a map collider | yes: `findFreeSpot()` lifts and then rings outward to a free spot; the local player, every bot and every late joiner spawn through it | 85 spawn points, 0 overlapping, 0 fell out |
+| 3 | **A hand-edited or corrupt `movement.cfg` makes an unplayable body.** `gravity=nan`, `collisionRadius=0`, `standHeight=-1`, `jumpImpulse=-40`, `maximumGroundSpeed=9999` all loaded as written, and the position went NaN within 5 s. | write those values into `movement.cfg` and launch | yes: `MovementSettings::validate()` clamps every tunable into a range the game can run, with a minimum jump so the body can still jump | hostile config scenario passes; the file still loads and plays |
+| 4 | **`setViewport(0,0)` crashed the renderer** - a real case, because a minimised window reports 0x0. | minimise the window, or call it before GL is loaded | yes: `glViewport` is guarded and the UI scale falls back to 1280x720 | six sizes including 0x0 and 1x1 keep `hudScale` finite |
+
+### Found, investigated, not a bug
+
+- **Freeze tag did not thaw.** My first scenario put the frozen player next to the tagger. The rule
+  is that a team mate thaws you, not the tagger; the test was wrong. Corrected, the rescue works:
+  0.7 s inside the radius and the player is back in.
+
+### Known, not fixed, and not hidden
+
+- **Network abuse is untested.** Oversized or garbage packets, a client that stops responding
+  without closing its socket, and injected packet loss or delay have not been tried. ENet has its
+  own limits but our handlers have not been fuzzed.
+- **Two clients with the same name** is untested; the name is display-only.
+- **Host closing mid-round while a client is mid-tag** is untested beyond the existing two-process
+  test, which closes cleanly.
+- **Alt-tab and minimise during a match and during fullscreen** are handled in code
+  (`WM_KILLFOCUS`, `WM_ACTIVATE`, 0x0 sizes) but untested on real Windows.
+- **A corrupt `tag-profile.txt` and a read-only folder** are tolerated by the code - bad lines are
+  ignored, failed saves return false - but neither has been exercised by a test.
+- **Long sessions are tested to 50 s**, not hours: no growth in the player list and no NaN over
+  3000 frames with rounds restarting. Memory and sound-voice growth over an hour is unmeasured.
+- **Two players tagged in the same frame in last-standing** is still untested: a 30 s run eliminated
+  nobody because the bots are slow, so the case never happened.
+
+### Left alone on purpose
+
+- **Players pass through each other.** There is no player-player collision, so a bot cannot push
+  you into a wall. That is a design choice for a fast tag game, not a defect, and it is why "bot
+  pushes you into a wall" is not in the list above.
+- **Bots get a 1.12x speed boost while tagger.** An AI aid, stated in the status table, unchanged.

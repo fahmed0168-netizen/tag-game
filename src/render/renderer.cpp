@@ -228,9 +228,12 @@ void Renderer::shutdown(){
 
 void Renderer::setViewport(int w,int h){
   w_=w; h_=h;
-  glViewport(0,0,w,h);
-  float s = (float)w/1280.0f;
-  float sy = (float)h/720.0f;
+  if(w <= 0 || h <= 0){          // a minimised window reports 0x0; fall back to the design size
+    w_ = 1280; h_ = 720;
+  }
+  if(glViewport) glViewport(0,0,w,h);   // a renderer with no GL loaded must not crash
+  float s = (float)w_/1280.0f;
+  float sy = (float)h_/720.0f;
   if(sy<s) s=sy;
   if(s<0.55f) s=0.55f;
   hudScale_ = s;

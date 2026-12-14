@@ -64,6 +64,39 @@ static bool isPresetField(const char* key){
   return false;
 }
 
+// Every value that can come from the file is put back inside a sane range. A config with NaN, a
+// negative radius or a 9999 m/s speed limit is a config that makes the game unplayable, and it is
+// a text file a person can edit.
+void MovementSettings::validate(){
+  auto clampf = [](float& v, float lo, float hi){
+    if(!std::isfinite(v)) v = lo;
+    if(v < lo) v = lo;
+    if(v > hi) v = hi;
+  };
+  clampf(gravity, 5.0f, 100.0f);
+  clampf(gravityMultiplier, 0.1f, 5.0f);
+  clampf(groundAcceleration, 5.0f, 200.0f);
+  clampf(airAcceleration, 0.5f, 200.0f);
+  clampf(maximumGroundSpeed, 1.0f, 30.0f);
+  clampf(maximumAirSpeed, 1.0f, 30.0f);
+  clampf(groundFriction, 0.5f, 200.0f);
+  clampf(airFriction, 0.0f, 50.0f);
+  clampf(jumpImpulse, 2.0f, 30.0f);   // a jump of 0 is a body that cannot jump
+  clampf(wallJumpImpulse, 0.0f, 30.0f);
+  clampf(wallJumpUpImpulse, 0.0f, 30.0f);
+  clampf(maximumFallSpeed, 5.0f, 120.0f);
+  clampf(collisionRadius, 0.10f, 2.00f);
+  clampf(standHeight, 0.60f, 4.00f);
+  clampf(crouchHeight, 0.30f, standHeight);
+  clampf(slideHeight, 0.30f, standHeight);
+  clampf(stepHeight, 0.0f, 1.50f);
+  clampf(sprintMultiplier, 1.0f, 3.0f);
+  clampf(climbSpeed, 0.0f, 15.0f);
+  clampf(mouseSensitivity, 0.00001f, 0.10f);
+  clampf(boomDistance, 0.5f, 12.0f);
+  clampf(boomHeight, 0.2f, 5.0f);
+}
+
 bool MovementSettings::loadFromFile(const char* path){
   FILE* f = fopen(path, "r");
   if(!f){ logLine("[cfg] %s not found, using built-in defaults", path); return false; }
@@ -117,6 +150,7 @@ bool MovementSettings::loadFromFile(const char* path){
       if(matched) ++applied; else { ++unknown; logLine("[cfg] unknown key '%s'", key); }
     }
   }
+  validate();     // a hand-edited or corrupt file must not be able to break the body
   logLine("[cfg] loaded %s: %d values applied, %d unknown keys", path, applied, unknown);
   return true;
 }
@@ -149,6 +183,7 @@ bool MovementSettings::saveToFile(const char* path) const {
 
 void MovementController::spawn(Vec3 p){
   pos = p; vel = Vec3(0,0,0);
+  lastSpawn = p;
   height = cfg.standHeight;
   grounded = false; state = MoveState::Airborne;
   coyoteTimer=0; jumpBufferTimer=0; jumpCooldownTimer=0; wallJumpCooldownTimer=0;
@@ -565,6 +600,14 @@ void MovementController::updateVault(float dt){
 }
 
 void MovementController::step(const InputState& in, const CollisionWorld& world, float dt){
+  // A player who leaves the world must never be stuck there: put them back at their spawn point.
+  if(pos.y < killPlaneY && std::isfinite(pos.y)){
+    Vec3 back = lastSpawn;
+    pos = back; vel = Vec3(0,0,0);
+    grounded = false; state = MoveState::Airborne;
+    coyoteTimer = jumpBufferTimer = jumpCooldownTimer = 0;
+    jumpCutPending = false;
+  }
   if(dt <= 0.0f) return;
 
   // ---- timers ----
