@@ -106,8 +106,11 @@ bool Renderer::init(){
   const GLubyte* rend = glGetString(GL_RENDERER);
   snprintf(glVersion_, sizeof(glVersion_), "%s", ver? (const char*)ver : "unknown");
   snprintf(glRenderer_, sizeof(glRenderer_), "%s", rend? (const char*)rend : "unknown");
+  const GLubyte* glsl = glGetString(GL_SHADING_LANGUAGE_VERSION);
+  snprintf(glslVersion_, sizeof(glslVersion_), "%s", glsl? (const char*)glsl : "unknown");
   logLine("[GL] version: %s", glVersion_);
   logLine("[GL] renderer: %s", glRenderer_);
+  logLine("[GL] glsl: %s", glslVersion_);
 
   GLuint vs = compile(GL_VERTEX_SHADER, kSceneVS, "scene-vs");
   GLuint fs = compile(GL_FRAGMENT_SHADER, kSceneFS, "scene-fs");
@@ -115,6 +118,7 @@ bool Renderer::init(){
   sceneProg_ = link(vs, fs, "scene");
   glDeleteShader(vs); glDeleteShader(fs);
   if(!sceneProg_) return false;
+  glGetProgramiv(sceneProg_, GL_LINK_STATUS, &sceneLinked_);
 
   vs = compile(GL_VERTEX_SHADER, kHudVS, "hud-vs");
   fs = compile(GL_FRAGMENT_SHADER, kHudFS, "hud-fs");
@@ -122,6 +126,7 @@ bool Renderer::init(){
   hudProg_ = link(vs, fs, "hud");
   glDeleteShader(vs); glDeleteShader(fs);
   if(!hudProg_) return false;
+  glGetProgramiv(hudProg_, GL_LINK_STATUS, &hudLinked_);
 
   suMVP_  = glGetUniformLocation(sceneProg_, "uMVP");
   suModel_= glGetUniformLocation(sceneProg_, "uModel");
@@ -186,6 +191,21 @@ bool Renderer::init(){
   glVertexAttribPointer(2,3,GL_FLOAT,GL_FALSE,sizeof(SceneVertex),(void*)(sizeof(float)*6));
   glBindVertexArray(0);
 
+  // character body buffer: same attribute layout as the world mesh, its own VAO and VBO
+  bodyCapacityVerts_ = 16384;
+  glGenVertexArrays(1, &bodyVao_);
+  glGenBuffers(1, &bodyVbo_);
+  glBindVertexArray(bodyVao_);
+  glBindBuffer(GL_ARRAY_BUFFER, bodyVbo_);
+  glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(sizeof(SceneVertex)*bodyCapacityVerts_), nullptr, GL_DYNAMIC_DRAW);
+  glEnableVertexAttribArray(0);
+  glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(SceneVertex),(void*)0);
+  glEnableVertexAttribArray(1);
+  glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,sizeof(SceneVertex),(void*)(sizeof(float)*3));
+  glEnableVertexAttribArray(2);
+  glVertexAttribPointer(2,3,GL_FLOAT,GL_FALSE,sizeof(SceneVertex),(void*)(sizeof(float)*6));
+  glBindVertexArray(0);
+
   glEnable(GL_DEPTH_TEST);
   glDepthFunc(GL_LEQUAL);
   glEnable(GL_CULL_FACE);
@@ -200,6 +220,8 @@ void Renderer::shutdown(){
   if(fontTex_) glDeleteTextures(1,&fontTex_);
   if(hudVbo_) glDeleteBuffers(1,&hudVbo_);
   if(hudVao_) glDeleteVertexArrays(1,&hudVao_);
+  if(bodyVbo_) glDeleteBuffers(1,&bodyVbo_);
+  if(bodyVao_) glDeleteVertexArrays(1,&bodyVao_);
   if(lineVbo_) glDeleteBuffers(1,&lineVbo_);
   if(lineVao_) glDeleteVertexArrays(1,&lineVao_);
 }
@@ -277,16 +299,52 @@ void Renderer::drawLines(const std::vector<SceneVertex>& verts,const Mat4& model
 
 void Renderer::drawDynamicTris(const std::vector<SceneVertex>& verts,const Mat4& model){
   if(verts.empty()) return;
+  int n = (int)verts.size();
+  if(n > bodyCapacityVerts_) n = bodyCapacityVerts_;
+  if(n <= 0) return;
   glUseProgram(sceneProg_);
   glUniformMatrix4fv(suModel_,1,GL_FALSE,model.m);
   glDisable(GL_CULL_FACE);
-  glBindVertexArray(lineVao_);
-  glBindBuffer(GL_ARRAY_BUFFER,lineVbo_);
-  int n = (int)verts.size(); if(n>8192) n=8192;
+  glBindVertexArray(bodyVao_);
+  glBindBuffer(GL_ARRAY_BUFFER,bodyVbo_);
   glBufferSubData(GL_ARRAY_BUFFER,0,(GLsizeiptr)(n*sizeof(SceneVertex)),verts.data());
   glDrawArrays(GL_TRIANGLES,0,n);
   glBindVertexArray(0);
   glEnable(GL_CULL_FACE);
+  noteBodyDraw(n);
+}
+
+void Renderer::noteBodyDraw(int verts){
+  ++bodyDrawCalls_;
+  bodyVertsLast_ = verts;
+  if(verts > bodyVertsMax_) bodyVertsMax_ = verts;
+  if(bodyGlError_ == 0){
+    GLenum e = glGetError();          // only checked once: cheap, and enough to catch a rejection
+    if(e != GL_NO_ERROR) bodyGlError_ = (unsigned)e;
+  }
+}
+
+bool Renderer::writeDiagnostics(const char* path, const Mesh& worldMesh){
+  FILE* f = fopen(path, "w");
+  if(!f) return false;
+  fprintf(f, "TAG GAME render diagnostics\n");
+  fprintf(f, "build            %s %s\n", __DATE__, __TIME__);
+  fprintf(f, "GL_VERSION       %s\n", glVersion_);
+  fprintf(f, "GL_RENDERER      %s\n", glRenderer_);
+  fprintf(f, "GLSL_VERSION     %s\n", glslVersion_);
+  fprintf(f, "scene program    id %u  linked %d\n", (unsigned)sceneProg_, sceneLinked_);
+  fprintf(f, "hud program      id %u  linked %d\n", (unsigned)hudProg_, hudLinked_);
+  fprintf(f, "uniform uMVP     %d\n", (int)suMVP_);
+  fprintf(f, "uniform uModel   %d\n", (int)suModel_);
+  fprintf(f, "uniform uSun     %d\n", (int)suSun_);
+  fprintf(f, "uniform uCam     %d\n", (int)suCam_);
+  fprintf(f, "world mesh       vao %u vbo %u verts %d\n", (unsigned)worldMesh.vao, (unsigned)worldMesh.vbo, worldMesh.count);
+  fprintf(f, "body buffer      vao %u vbo %u capacity %d verts\n", (unsigned)bodyVao_, (unsigned)bodyVbo_, bodyCapacityVerts_);
+  fprintf(f, "body draws       %d   last verts %d   max verts %d\n", bodyDrawCalls_, bodyVertsLast_, bodyVertsMax_);
+  fprintf(f, "body gl error    0x%04x (0 = none)\n", bodyGlError_);
+  fprintf(f, "box body fallback drawn every frame through the world path: yes\n");
+  fclose(f);
+  return true;
 }
 
 void Renderer::beginHud(){
@@ -378,14 +436,27 @@ static void pushTri(std::vector<SceneVertex>& out,Vec3 a,Vec3 b,Vec3 c,Vec3 n,Ve
   v.px=c.x;v.py=c.y;v.pz=c.z; out.push_back(v);
 }
 
+// A zero-area triangle has no normal. Dividing by its length gives NaN, which a strict driver
+// may draw as nothing at all while a software rasteriser quietly survives it. Guard the normal
+// and drop the degenerate triangle instead.
+static bool triNormal(Vec3 a, Vec3 b, Vec3 c, Vec3& out){
+  Vec3 cr = (b-a).cross(c-a);
+  float len = cr.len();
+  if(!(len > 1e-7f)) return false;
+  out = cr / len;
+  return true;
+}
+
 void pushQuad(std::vector<SceneVertex>& out,Vec3 a,Vec3 b,Vec3 c,Vec3 d,Vec3 col){
-  Vec3 n = (b-a).cross(c-a).norm();
-  pushTri(out,a,b,c,n,col);
-  pushTri(out,a,c,d,n,col);
+  Vec3 n;
+  if(!triNormal(a,b,c,n)) n = Vec3(0,1,0);
+  if(triNormal(a,b,c,n)) pushTri(out,a,b,c,n,col);
+  if(triNormal(a,c,d,n)) pushTri(out,a,c,d,n,col);
 }
 
 void pushTri(std::vector<SceneVertex>& out,Vec3 a,Vec3 b,Vec3 c,Vec3 col){
-  Vec3 n = (b-a).cross(c-a).norm();
+  Vec3 n;
+  if(!triNormal(a,b,c,n)) return;
   pushTri(out,a,b,c,n,col);
 }
 

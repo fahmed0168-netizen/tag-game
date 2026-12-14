@@ -282,3 +282,37 @@ Self-test: **84 passed, 0 failed** (unchanged; the movement and camera checks st
 - No human has played this build either. The numbers above are from scripted input under wine.
 - Not run on real Windows or the GT 210.
 - The marker and label passes are cheap but their cost on a GT 210 is unmeasured.
+
+
+# v0.4.2 - F1 was hiding every character
+
+He found it himself: pressing F1 made the players appear. The cause was not a driver difference
+and not the character mesh. The interactive loop rendered the frame twice:
+
+    renderFrame()                       // scene, bodies, markers, labels, HUD
+    if(showDebug){ beginScene(); drawMesh(world); drawDynamicTris(arms); drawLines(); drawHud(); }
+
+The second pass re-rendered the world and the HUD over the first one, and it never submitted the
+character bodies or the state markers. `showDebug` defaults to on, so the shipped build started
+in the state where every character was painted over: names (HUD) stayed, bodies (scene) went.
+That is exactly what he reported.
+
+Fixed by deleting the second pass. The debug lines are drawn inside the single scene pass in
+`renderFrame()`, so F1 now only adds or removes the capsule and wall-normal overlay.
+
+Why my own captures did not catch it: the screenshot harness forced `showDebug = false` before
+rendering, which skipped the second pass entirely. The harness now runs with the shipped default,
+so this class of bug cannot hide behind it again.
+
+Also added: an always-visible controls line at the bottom of the HUD
+(`WASD MOVE  SPACE JUMP  SHIFT SPRINT  CTRL SLIDE  ALT WALLCLIMB  V CAMERA  F1 DEBUG  F5 RELOAD CFG  ESC QUIT`),
+so the keys are readable without pressing anything.
+
+Two things I changed while chasing the wrong suspect, kept because they are cheap and they help
+the next report: character bodies now have their own vertex buffer instead of sharing the debug
+line buffer, and a one-page `gl-diagnostics.txt` is written next to the exe on startup (GL
+version, renderer, GLSL version, program link status, uniform locations, mesh and buffer sizes,
+body draw counts, GL error). Zero-area triangles now get a safe normal instead of a NaN one.
+
+Checks: 88 passed, 0 failed (84 previous plus four on the character body geometry: no NaN
+vertices, no degenerate triangles, fits the buffer, the box fallback figure has geometry).

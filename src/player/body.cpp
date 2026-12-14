@@ -78,4 +78,17 @@ void buildPlayerBody(const MovementController& p, const HandController* hands, f
   (void)swing2;
 }
 
+void buildBoxBody(std::vector<SceneVertex>& out, Vec3 shirt){
+  out.clear();
+  Vec3 pants(0.22f, 0.24f, 0.30f), skin(0.86f, 0.72f, 0.56f);
+  // deliberately a little smaller than the detailed body, so it sits inside it when that
+  // path works and simply becomes the body when it does not
+  pushOrientedBox(out, Vec3(0, 0.94f, 0), Vec3(0, 1.32f, 0), 0.155f, shirt);   // torso
+  pushOrientedBox(out, Vec3(0, 1.56f, 0), Vec3(0, 1.78f, 0), 0.120f, skin);   // head
+  pushOrientedBox(out, Vec3(-0.10f, 0.06f, 0), Vec3(-0.10f, 0.90f, 0), 0.070f, pants);
+  pushOrientedBox(out, Vec3( 0.10f, 0.06f, 0), Vec3( 0.10f, 0.90f, 0), 0.070f, pants);
+  pushOrientedBox(out, Vec3(-0.22f, 0.96f, 0), Vec3(-0.22f, 1.32f, 0), 0.058f, shirt);
+  pushOrientedBox(out, Vec3( 0.22f, 0.96f, 0), Vec3( 0.22f, 1.32f, 0), 0.058f, shirt);
+}
+
 } // namespace tag

@@ -11,7 +11,7 @@ cosmetics, audio and networking come later.
 
 ## Download
 
-Grab `TAG-GAME-v0.4.1-win64.zip` from the [latest release](../../releases/latest),
+Grab `TAG-GAME-v0.4.2-win64.zip` from the [latest release](../../releases/latest),
 unzip it anywhere and run `TAG-GAME.exe`. No installer, no runtime, no .NET, no
 Visual C++ redistributable.
 
@@ -31,7 +31,7 @@ Visual C++ redistributable.
 | B | add a bot (up to 7) |
 | N | remove a bot |
 | R | restart the round |
-| F1 | debug drawing |
+| F1 | debug drawing (collision capsule, wall normals). The players are visible either way |
 | F2 | toggle hand propulsion |
 | F5 | reload `movement.cfg` |
 | F12 | screenshot |

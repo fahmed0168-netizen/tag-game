@@ -8,6 +8,7 @@
 #include "../player/movement.h"
 #include "../player/camera.h"
 #include "../player/hands.h"
+#include "../player/body.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -747,6 +748,35 @@ int runSelfTests(const char* reportPath){
       h.check("bots: bots move under the same controller", moved > 3.0f, "a bot travelled %.1f m in 20 s", (double)moved);
       h.check("bots: bots tag each other", m.tagCount() > 0, "%d tags in a 20 s classic round with 5 bots", m.tagCount());
     }
+  }
+
+  // ================================================= render path: bodies
+  h.section("CHARACTER BODY GEOMETRY");
+  {
+    // A zero-area triangle produces a NaN normal, and a NaN vertex is the classic thing a
+    // software rasteriser tolerates and a real driver throws away. Check the real body builder.
+    MovementController mv;
+    mv.spawn(Vec3(0,0.05f,-6));
+    std::vector<SceneVertex> body;
+    buildPlayerBody(mv, nullptr, 0.4f, 1.1f, Vec3(0.2f,0.5f,0.9f), body);
+    int bad = 0, degenerate = 0;
+    for(size_t i=0;i+2<body.size();i+=3){
+      for(int v=0;v<3;++v){
+        const SceneVertex& sv = body[i+v];
+        if(!(sv.px==sv.px) || !(sv.py==sv.py) || !(sv.pz==sv.pz)) ++bad;
+        if(!(sv.nx==sv.nx) || !(sv.ny==sv.ny) || !(sv.nz==sv.nz)) ++bad;
+      }
+      Vec3 a(body[i].px,body[i].py,body[i].pz), b(body[i+1].px,body[i+1].py,body[i+1].pz), c(body[i+2].px,body[i+2].py,body[i+2].pz);
+      if((b-a).cross(c-a).len() < 1e-6f) ++degenerate;
+    }
+    h.check("body: no NaN vertex positions or normals", bad == 0 && !body.empty(),
+            "%d vertices, %d NaN components", (int)body.size(), bad);
+    h.check("body: no degenerate triangles", degenerate == 0, "%d zero-area triangles of %d", degenerate, (int)(body.size()/3));
+    h.check("body: fits the dynamic buffer", (int)body.size() < 16384, "%d vertices, buffer 16384", (int)body.size());
+
+    std::vector<SceneVertex> box;
+    buildBoxBody(box, Vec3(0.9f,0.3f,0.2f));
+    h.check("body: box fallback figure has geometry", box.size() >= 6*6*2*3, "%d vertices in the box figure", (int)box.size());
   }
 
   // ================================================= summary

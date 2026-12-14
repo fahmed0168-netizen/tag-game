@@ -43,8 +43,21 @@ public:
   const char* glVersion() const { return glVersion_; }
   const char* glRenderer() const { return glRenderer_; }
 
+  // A one-page report of everything the render path depends on, written next to the exe so a
+  // player can send it back. This is how a driver difference gets diagnosed instead of guessed.
+  bool writeDiagnostics(const char* path, const Mesh& worldMesh);
+  void noteBodyDraw(int verts);
+
 private:
   GLuint sceneProg_=0, hudProg_=0, fontTex_=0, hudVao_=0, hudVbo_=0, lineVao_=0, lineVbo_=0;
+  // Character bodies get their own buffer. They used to share the debug-line buffer, which is
+  // one of the things a strict driver can reject, and it made the two paths impossible to tell apart.
+  GLuint bodyVao_=0, bodyVbo_=0;
+  int bodyCapacityVerts_=0;
+  int bodyDrawCalls_=0, bodyVertsLast_=0, bodyVertsMax_=0;
+  unsigned bodyGlError_=0;
+  int sceneLinked_=0, hudLinked_=0;
+  char glslVersion_[128] = "unknown";
   GLint suMVP_=0, suModel_=0, suSun_=0, suCam_=0, suFog_=0, suFogCol_=0;
   GLint huProj_=0, huUseTex_=0, huTex_=0;
   int w_=1280, h_=720;

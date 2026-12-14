@@ -37,6 +37,8 @@ struct AppConfig {
   bool smokeThird = false;
   bool smokeCorner = false;
   bool labels = true;
+  std::vector<Mesh> bodyFallback;          // box figure per participant, drawn through the world path
+  std::vector<Vec3> bodyFallbackColor;
 };
 
 static const float FIXED_DT = 1.0f / 120.0f;
@@ -57,6 +59,8 @@ struct App {
   bool showHelp = true;
   bool chaseCam = false;
   bool labels = true;
+  std::vector<Mesh> bodyFallback;          // box figure per participant, drawn through the world path
+  std::vector<Vec3> bodyFallbackColor;
   float walkPhase = 0.0f;
   double fpsTimer = 0.0;
   int frames = 0;
@@ -201,6 +205,9 @@ static void drawHud(App& app){
 
   snprintf(buf, sizeof(buf), "1 CLASSIC  2 INFECTION  3 FREEZE  4 LAST STANDING   B +BOT  N -BOT  R RESTART  V CAMERA");
   r.drawText(x, (float)r.height() - 16.0f*s, s*0.9f, Vec3(0.75f,0.78f,0.82f), 1.0f, buf);
+  // always on screen, whatever the debug toggle says: nobody should have to guess the controls
+  snprintf(buf, sizeof(buf), "WASD MOVE   SPACE JUMP   SHIFT SPRINT   CTRL SLIDE   ALT WALLCLIMB   V CAMERA   F1 DEBUG   F5 RELOAD CFG   ESC QUIT");
+  r.drawText(x, (float)r.height() - 28.0f*s, s*0.9f, Vec3(0.62f,0.66f,0.72f), 1.0f, buf);
 
   // crosshair
   float cx = r.width()*0.5f, cy = r.height()*0.5f;
@@ -249,6 +256,54 @@ static void drawHud(App& app){
 }
 
 static void buildDebugLines(App& app, std::vector<SceneVertex>& out);
+// The colour a character is drawn in: tagger hot red, frozen light blue, eliminated grey.
+static Vec3 bodyShirt(const Participant& p){
+  if(p.isTagger) return Vec3(1.00f, 0.22f, 0.16f);
+  if(p.state == PlayerState::Eliminated) return Vec3(0.42f, 0.42f, 0.45f);
+  if(p.state == PlayerState::Frozen) return Vec3(0.55f, 0.80f, 0.95f);
+  return p.shirt;
+}
+
+static Mat4 translateRotY(Vec3 t, float yaw){
+  Mat4 r; float c = std::cos(yaw), s = std::sin(yaw);
+  r.m[0]=c; r.m[2]=-s; r.m[8]=s; r.m[10]=c;
+  r.m[12]=t.x; r.m[13]=t.y; r.m[14]=t.z;
+  return r;
+}
+
+static void ensureBodyFallback(App& app){
+  const auto& ps = app.match.participants();
+  if(app.bodyFallback.size() < ps.size()){
+    app.bodyFallback.resize(ps.size());
+    app.bodyFallbackColor.resize(ps.size(), Vec3(-1,-1,-1));
+  }
+  for(size_t i=0;i<ps.size();++i){
+    Vec3 shirt = bodyShirt(ps[i]);
+    const Vec3& have = app.bodyFallbackColor[i];
+    if(app.bodyFallback[i].count == 0 || have.x != shirt.x || have.y != shirt.y || have.z != shirt.z){
+      if(app.bodyFallback[i].vao) app.renderer.destroyMesh(app.bodyFallback[i]);
+      std::vector<SceneVertex> v;
+      buildBoxBody(v, shirt);
+      app.bodyFallback[i] = app.renderer.createMesh(v);
+      app.bodyFallbackColor[i] = shirt;
+    }
+  }
+}
+
+static void writeGlDiagnostics(App& app, const AppConfig& cfg){
+  std::string dir = ".";
+  if(cfg.logPath){
+    std::string p(cfg.logPath);
+    size_t slash = p.find_last_of("/\\");
+    if(slash != std::string::npos) dir = p.substr(0, slash);
+  }
+  std::string path = dir + "/gl-diagnostics.txt";
+  if(app.renderer.writeDiagnostics(path.c_str(), app.worldMesh))
+    logLine("[GL] diagnostics written to %s", path.c_str());
+  else
+    logLine("[GL] could not write %s", path.c_str());
+}
+
 static void renderFrame(App& app, const std::vector<SceneVertex>& arms){
   Renderer& r = app.renderer;
   float aspect = (float)r.width() / (float)(r.height()? r.height() : 1);
@@ -276,6 +331,18 @@ static void renderFrame(App& app, const std::vector<SceneVertex>& arms){
   r.drawMesh(app.worldMesh, id);
   if(!app.chaseCam) r.drawDynamicTris(arms, id);
   {
+    // 1. the guaranteed body: a box figure through the world path, for every player
+    ensureBodyFallback(app);
+    {
+      const auto& ps = app.match.participants();
+      for(size_t i=0;i<ps.size();++i){
+        const Participant& p = ps[i];
+        if(!shouldDrawBody(app, p)) continue;
+        float yaw = p.isLocal ? app.cam.yaw : p.aiYaw;
+        r.drawMesh(app.bodyFallback[i], translateRotY(p.move.pos, yaw));
+      }
+    }
+    // 2. the detailed procedural body on top of it, same rules, same frame
     std::vector<SceneVertex> body;
     for(const Participant& p : app.match.participants()){
       bool isLocal = p.isLocal;
@@ -284,10 +351,7 @@ static void renderFrame(App& app, const std::vector<SceneVertex>& arms){
       float yaw = isLocal ? app.cam.yaw : p.aiYaw;
       // the tagger wears a hot colour so the chaser is obvious at a glance; an eliminated
       // player keeps their body but goes grey, so the arena never silently empties
-      Vec3 shirt = p.shirt;
-      if(p.isTagger) shirt = Vec3(1.00f, 0.22f, 0.16f);
-      else if(p.state == PlayerState::Eliminated) shirt = Vec3(0.42f, 0.42f, 0.45f);
-      else if(p.state == PlayerState::Frozen) shirt = Vec3(0.55f, 0.80f, 0.95f);
+      Vec3 shirt = bodyShirt(p);
       body.clear();
       buildPlayerBody(p.move, hc, yaw, p.walkPhase, shirt, body);
       if(!isLocal) pushMarker(body, Vec3(p.move.pos.x, p.move.pos.y + p.move.height + 0.30f, p.move.pos.z), stateColor(p), 1.0f);
@@ -717,8 +781,8 @@ static int runInteractive(App& app, AppConfig& cfg){
   if(cfg.smokeSeconds > 0.0f){
     // Load with nothing but the flags the user would have: default mode, default bots,
     // default camera. Step it, log what the camera can actually see, shoot, quit.
-    app.showDebug = false;
-    app.chaseCam = false;
+    app.chaseCam = false;      // showDebug stays at its shipped default: the smoke test must
+                               // exercise what a player gets, which is how F1 hid the bodies
     if(cfg.smokeThird) app.cam.mode = CameraMode::ThirdPerson;
     app.cam.boomDistance = app.player.cfg.boomDistance;
     app.cam.boomHeight = app.player.cfg.boomHeight;
@@ -779,6 +843,7 @@ static int runInteractive(App& app, AppConfig& cfg){
     char file[256]; snprintf(file, sizeof(file), "%s/smoke.ppm", cfg.shotDir ? cfg.shotDir : ".");
     app.renderer.screenshot(file);
     logLine("[smoke] screenshot %s", file);
+    writeGlDiagnostics(app, cfg);
     app.renderer.shutdown();
     app.plat->shutdown();
     return 0;
@@ -788,6 +853,7 @@ static int runInteractive(App& app, AppConfig& cfg){
     app.chaseCam = true;      // demo screenshots use a chase view so the player capsule is visible
     DemoRunner demo{app, cfg.shotDir};
     demo.runAll();
+    writeGlDiagnostics(app, cfg);
     app.renderer.shutdown();
     app.plat->shutdown();
     logLine("[demo] finished, %d screenshots", demo.shotIndex);
@@ -868,20 +934,12 @@ static int runInteractive(App& app, AppConfig& cfg){
     arms.clear();
     drawArms(app, arms);
     renderFrame(app, arms);
-    if(app.showDebug){
-      std::vector<SceneVertex> dbg;
-      buildDebugLines(app, dbg);
-      Mat4 id;
-      // debug lines are drawn as a second pass over the scene
-      app.renderer.beginScene(app.cam.view(), app.cam.proj((float)app.renderer.width()/(float)app.renderer.height()),
-                              app.cam.eye, Vec3(0.45f,0.82f,0.35f).norm(), Vec3(0.55f,0.62f,0.70f), 0.0035f);
-      app.renderer.drawMesh(app.worldMesh, id);
-      app.renderer.drawDynamicTris(arms, id);
-      app.renderer.drawLines(dbg, id);
-      drawHud(app);
-    }
+    // one pass only: the scene, the bodies, the markers and the HUD are all drawn inside
+    // renderFrame(). A second pass here used to re-render the world and the HUD without the
+    // characters, which is why F1 (on by default) hid every player.
     app.plat->swap();
 
+    if(app.frames == 0) writeGlDiagnostics(app, cfg);   // one line per fact, so he can send it back
     app.frames++;
     app.fpsTimer += frameTime;
     if(app.fpsTimer >= 0.5){

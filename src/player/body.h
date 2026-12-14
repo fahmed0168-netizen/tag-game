@@ -12,4 +12,9 @@ namespace tag {
 void buildPlayerBody(const MovementController& p, const HandController* hands, float yaw,
                      float walkPhase, Vec3 shirt, std::vector<SceneVertex>& out);
 
+// A plain box figure in local space (origin at the feet, facing +z). Drawn through the same
+// static-mesh path as the world, so a character is always on screen even if the dynamic body
+// path fails on some driver.
+void buildBoxBody(std::vector<SceneVertex>& out, Vec3 shirt);
+
 } // namespace tag
