@@ -1,0 +1,106 @@
+#if !defined(_WIN32)
+#include <SDL.h>
+#include <cstring>
+#include "platform.h"
+
+namespace tag {
+
+class SdlPlatform : public Platform {
+public:
+  bool init(const char* title, int w, int h, bool fullscreen) override {
+    if(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_TIMER) != 0) return false;
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+    Uint32 flags = SDL_WINDOW_OPENGL | (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+    win_ = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, w, h, flags);
+    if(!win_) return false;
+    ctx_ = SDL_GL_CreateContext(win_);
+    if(!ctx_) return false;
+    SDL_GL_SetSwapInterval(0);
+    SDL_SetRelativeMouseMode(SDL_TRUE);
+    SDL_StartTextInput();
+    w_=w; h_=h;
+    return true;
+  }
+  void shutdown() override {
+    if(ctx_){ SDL_GL_DeleteContext(ctx_); ctx_=nullptr; }
+    if(win_){ SDL_DestroyWindow(win_); win_=nullptr; }
+    SDL_Quit();
+  }
+  bool pump(RawInput& in) override {
+    memset(in.pressed, 0, sizeof(in.pressed));
+    in.mouseDX = in.mouseDY = 0;
+    in.resized = false;
+    SDL_Event e;
+    while(SDL_PollEvent(&e)){
+      switch(e.type){
+        case SDL_QUIT: return false;
+        case SDL_MOUSEMOTION: in.mouseDX += (float)e.motion.xrel; in.mouseDY += (float)e.motion.yrel; break;
+        case SDL_WINDOWEVENT:
+          if(e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || e.window.event == SDL_WINDOWEVENT_RESIZED){
+            w_ = e.window.data1; h_ = e.window.data2; in.resized = true;
+          }
+          break;
+        case SDL_KEYDOWN:
+          if(!e.key.repeat){
+            int k = mapKey(e.key.keysym.scancode);
+            if(k>=0) in.pressed[k]=true;
+            if(e.key.keysym.scancode == SDL_SCANCODE_ESCAPE) in.pressed[KEY_ESC]=true;
+          }
+          break;
+        default: break;
+      }
+    }
+    const Uint8* ks = SDL_GetKeyboardState(nullptr);
+    for(int i=0;i<KEY_COUNT;i++) in.down[i] = false;
+    auto set=[&](int kid, SDL_Scancode sc){ in.down[kid] = ks[sc] != 0; };
+    set(KEY_W, SDL_SCANCODE_W); set(KEY_A, SDL_SCANCODE_A); set(KEY_S, SDL_SCANCODE_S); set(KEY_D, SDL_SCANCODE_D);
+    set(KEY_SPACE, SDL_SCANCODE_SPACE); set(KEY_LSHIFT, SDL_SCANCODE_LSHIFT); set(KEY_LCTRL, SDL_SCANCODE_LCTRL);
+    set(KEY_LALT, SDL_SCANCODE_LALT); set(KEY_E, SDL_SCANCODE_E); set(KEY_ESC, SDL_SCANCODE_ESCAPE);
+    set(KEY_TAB, SDL_SCANCODE_TAB); set(KEY_R, SDL_SCANCODE_R);
+    set(KEY_UP, SDL_SCANCODE_UP); set(KEY_DOWN, SDL_SCANCODE_DOWN);
+    set(KEY_LEFT, SDL_SCANCODE_LEFT); set(KEY_RIGHT, SDL_SCANCODE_RIGHT);
+    set(KEY_F1, SDL_SCANCODE_F1); set(KEY_F2, SDL_SCANCODE_F2); set(KEY_F5, SDL_SCANCODE_F5); set(KEY_F12, SDL_SCANCODE_F12);
+    in.winW = w_; in.winH = h_;
+    return true;
+  }
+  void swap() override { SDL_GL_SwapWindow(win_); }
+  double now() override { return (double)SDL_GetTicks64() / 1000.0; }
+  void* glProc(const char* name) override { return (void*)SDL_GL_GetProcAddress(name); }
+  void setTitle(const char* t) override { SDL_SetWindowTitle(win_, t); }
+  void sleepMs(int ms) override { SDL_Delay(ms); }
+  const char* name() const override { return "sdl2"; }
+
+private:
+  static int mapKey(SDL_Scancode sc){
+    switch(sc){
+      case SDL_SCANCODE_W: return KEY_W;
+      case SDL_SCANCODE_A: return KEY_A;
+      case SDL_SCANCODE_S: return KEY_S;
+      case SDL_SCANCODE_D: return KEY_D;
+      case SDL_SCANCODE_SPACE: return KEY_SPACE;
+      case SDL_SCANCODE_LSHIFT: return KEY_LSHIFT;
+      case SDL_SCANCODE_LCTRL: return KEY_LCTRL;
+      case SDL_SCANCODE_LALT: return KEY_LALT;
+      case SDL_SCANCODE_E: return KEY_E;
+      case SDL_SCANCODE_ESCAPE: return KEY_ESC;
+      case SDL_SCANCODE_TAB: return KEY_TAB;
+      case SDL_SCANCODE_F1: return KEY_F1;
+      case SDL_SCANCODE_F2: return KEY_F2;
+      case SDL_SCANCODE_F5: return KEY_F5;
+      case SDL_SCANCODE_F12: return KEY_F12;
+      case SDL_SCANCODE_R: return KEY_R;
+      default: return -1;
+    }
+  }
+  SDL_Window* win_=nullptr; SDL_GLContext ctx_=nullptr;
+  int w_=1280,h_=720;
+};
+
+Platform* createPlatform(){ return new SdlPlatform(); }
+
+} // namespace tag
+#endif

@@ -1,0 +1,16 @@
+# build output
+build/
+*.exe
+*.o
+*.obj
+*.a
+*.lib
+*.dll
+
+# runtime files
+tag-game-log.txt
+*.log
+movement.cfg
+*.ppm
+*.png
+!screenshots/*.png

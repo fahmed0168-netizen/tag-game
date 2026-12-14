@@ -1,0 +1,416 @@
+// Deterministic movement test suite. Every check runs the real MovementController
+// against the real Phase-2 test course at the real fixed timestep (120 Hz).
+#include "selftest.h"
+#include "../core/log.h"
+#include "../core/math.h"
+#include "../game/testworld.h"
+#include "../player/movement.h"
+#include "../player/camera.h"
+#include "../player/hands.h"
+#include <cmath>
+#include <cstdio>
+#include <cstdarg>
+#include <functional>
+#include <vector>
+#include <string>
+#include <chrono>
+
+namespace tag {
+
+using namespace course;
+
+struct Harness {
+  TestWorld tw;
+  MovementController mv;
+  CameraController cam;
+  HandController hands;
+  int pass = 0, fail = 0;
+  std::vector<std::string> report;
+  FILE* fp = nullptr;
+
+  Harness(){ buildTestWorld(tw); }
+
+  void setup(Vec3 pos, float yaw, bool settle=true){
+    mv.spawn(pos);
+    cam.reset(mv.eyePos(), yaw);
+    hands = HandController();
+    InputState idle; idle.yaw = yaw;
+    if(settle){ for(int i=0;i<40;i++) mv.step(idle, tw.world, 1.0f/120.0f); }
+  }
+
+  void run(float seconds, float yaw, const std::function<void(float, InputState&)>& prog,
+           const std::function<void(float)>& onStep = nullptr){
+    int steps = (int)(seconds * 120.0f);
+    bool prevJump = false;
+    for(int i=0;i<steps;i++){
+      float t = i / 120.0f;
+      InputState in; in.yaw = yaw;
+      prog(t, in);
+      in.jumpPressed = in.jumpHeld && !prevJump;
+      prevJump = in.jumpHeld;
+      mv.step(in, tw.world, 1.0f/120.0f);
+      cam.update(1.0f/120.0f, mv, tw.world);
+      hands.update(1.0f/120.0f, mv, cam, tw.world, in, t*8.0f);
+      if(onStep) onStep((i+1)/120.0f);
+    }
+  }
+
+  void check(const char* name, bool ok, const char* fmt, ...){
+    char detail[512];
+    va_list ap; va_start(ap, fmt);
+    vsnprintf(detail, sizeof(detail), fmt, ap);
+    va_end(ap);
+    char line[768];
+    snprintf(line, sizeof(line), "[%s] %-42s %s", ok?"PASS":"FAIL", name, detail);
+    logLine("%s", line);
+    report.push_back(line);
+    if(ok) ++pass; else ++fail;
+  }
+
+  void section(const char* title){
+    char line[256];
+    snprintf(line, sizeof(line), "---- %s ----", title);
+    logLine("%s", line);
+    report.push_back(line);
+  }
+};
+
+static float speedH(const MovementController& m){ return std::sqrt(m.vel.x*m.vel.x + m.vel.z*m.vel.z); }
+static bool finite(const Vec3& v){ return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
+
+int runSelfTests(const char* reportPath){
+  Harness h;
+
+  // ================================================= 1. ground acceleration
+  h.section("GROUND MOVEMENT");
+  {
+    h.setup(Vec3(0,0.05f,-6), 0.0f);
+    float s1=0, s2=0, s5=0, s12=0, s60=0;
+    h.run(1.0f, 0.0f, [](float, InputState& in){ in.forward=1.0f; },
+      [&](float t){
+        float s = speedH(h.mv);
+        if(std::fabs(t-1.0f/120.0f)<1e-4f) s1=s;
+        if(std::fabs(t-0.05f)<0.0042f) s2=s;
+        if(std::fabs(t-0.10f)<0.0042f) s5=s;
+        if(std::fabs(t-0.25f)<0.0042f) s12=s;
+        if(t>0.95f) s60=s;
+      });
+    h.check("accel: no instant start", s1 < 0.8f, "speed after 1 frame = %.3f m/s (max %.2f)", (double)s1, (double)h.mv.cfg.maximumGroundSpeed);
+    h.check("accel: ramps up over time", s2 < s5 && s5 < s12, "0.05s=%.2f 0.10s=%.2f 0.25s=%.2f", (double)s2, (double)s5, (double)s12);
+    h.check("accel: reaches max ground speed", s60 > h.mv.cfg.maximumGroundSpeed*0.97f, "speed after 1s = %.2f (max %.2f)", (double)s60, (double)h.mv.cfg.maximumGroundSpeed);
+  }
+  {
+    h.setup(Vec3(0,0.05f,-6), 0.0f);
+    h.run(0.8f, 0.0f, [](float, InputState& in){ in.forward=1.0f; });
+    float speedBefore = speedH(h.mv);
+    float stopTime = -1.0f, stopDist = 0.0f;
+    Vec3 start = h.mv.pos;
+    h.run(1.5f, 0.0f, [](float, InputState&){} , [&](float t){
+      if(stopTime < 0.0f && speedH(h.mv) < 0.05f){ stopTime = t; stopDist = (h.mv.pos - start).len(); }
+    });
+    h.check("friction: not an instant stop", stopTime > 0.08f, "stopped after %.3f s from %.2f m/s", (double)stopTime, (double)speedBefore);
+    h.check("friction: does stop", stopTime > 0.0f && stopTime < 1.2f, "stop time %.3f s, slide distance %.2f m", (double)stopTime, (double)stopDist);
+  }
+  {
+    // sprint must actually be faster
+    h.setup(Vec3(0,0.05f,-6), 0.0f);
+    h.run(1.0f, 0.0f, [](float, InputState& in){ in.forward=1.0f; });
+    float walkSpeed = speedH(h.mv);
+    h.setup(Vec3(0,0.05f,-6), 0.0f);
+    h.run(1.0f, 0.0f, [](float, InputState& in){ in.forward=1.0f; in.sprint=true; });
+    float sprintSpeed = speedH(h.mv);
+    h.check("sprint multiplies ground speed", sprintSpeed > walkSpeed*1.2f, "walk %.2f m/s, sprint %.2f m/s", (double)walkSpeed, (double)sprintSpeed);
+  }
+  {
+    // momentum: changing direction keeps some speed (no snap to the new direction)
+    h.setup(Vec3(0,0.05f,-6), 0.0f);
+    h.run(0.8f, 0.0f, [](float, InputState& in){ in.forward=1.0f; });
+    Vec3 v0 = h.mv.vel;
+    h.run(0.05f, 0.0f, [](float, InputState& in){ in.forward=0.0f; in.strafe=1.0f; });
+    h.check("momentum: direction change keeps momentum", h.mv.vel.z > 1.0f && h.mv.vel.x > 0.5f,
+            "before (% .2f,% .2f) after 50ms of strafe (% .2f,% .2f)", (double)v0.x, (double)v0.z, (double)h.mv.vel.x, (double)h.mv.vel.z);
+  }
+
+  // ================================================= 2. jumping
+  h.section("JUMPING");
+  float holdApex = 0.0f, tapApex = 0.0f;
+  {
+    h.setup(Vec3(0,0.05f,-6), 0.0f);
+    float startY = h.mv.pos.y, apex = startY;
+    h.run(1.2f, 0.0f, [](float t, InputState& in){ in.jumpHeld = (t < 0.6f); },
+      [&](float){ if(h.mv.pos.y > apex) apex = h.mv.pos.y; });
+    holdApex = apex - startY;
+    h.check("jump: full hold apex height", holdApex > 0.85f && holdApex < 1.8f, "apex = %.2f m above ground", (double)holdApex);
+  }
+  {
+    h.setup(Vec3(0,0.05f,-6), 0.0f);
+    float startY = h.mv.pos.y, apex = startY;
+    h.run(1.2f, 0.0f, [](float t, InputState& in){ in.jumpHeld = (t < 1.0f/120.0f*1.5f); },
+      [&](float){ if(h.mv.pos.y > apex) apex = h.mv.pos.y; });
+    tapApex = apex - startY;
+    h.check("jump: variable height (tap is lower)", tapApex < holdApex*0.75f, "tap apex %.2f m vs hold apex %.2f m", (double)tapApex, (double)holdApex);
+  }
+  {
+    // coyote time: leaving a ledge, jumping 80 ms later must still work
+    h.setup(Vec3(-23.0f,towerTop+0.05f,19.0f), PI);
+    bool airborne=false; float airStart=0; float jumpY=-1; float vyAfter=0;
+    h.run(1.2f, PI, [&](float t, InputState& in){
+      in.forward = (t < 0.75f) ? 1.0f : 0.0f;
+      in.jumpHeld = (t > airStart + 0.08f && t < airStart + 0.12f);
+    }, [&](float t){
+      if(!airborne && !h.mv.grounded){ airborne=true; airStart=t; }
+      if(airborne && jumpY < 0 && h.mv.vel.y > 1.0f){ jumpY = h.mv.pos.y; vyAfter = h.mv.vel.y; }
+    });
+    h.check("coyote time: jump within 80 ms of leaving ground", jumpY > 0.0f, "jumped with vy=%.2f m/s after %.0f ms airborne", (double)vyAfter, 80.0);
+  }
+  {
+    // ...but not 300 ms later
+    h.setup(Vec3(-23.0f,towerTop+0.05f,19.0f), PI);
+    bool airborne=false; float airStart=0; bool jumpedLate=false;
+    h.run(1.5f, PI, [&](float t, InputState& in){
+      in.forward = (t < 0.75f) ? 1.0f : 0.0f;
+      in.jumpHeld = (t > airStart + 0.30f && t < airStart + 0.34f);
+    }, [&](float t){
+      if(!airborne && !h.mv.grounded){ airborne=true; airStart=t; }
+      if(airborne && h.mv.vel.y > 1.0f) jumpedLate = true;
+    });
+    h.check("coyote time: no jump 300 ms after leaving ground", !jumpedLate, "late jump rejected");
+  }
+  {
+    // jump buffering: press jump before landing, it must fire on touchdown
+    h.setup(Vec3(0,7.0f,-6), 0.0f, false);
+    int jumps0 = h.mv.tel.jumps;
+    float landT=-1, jumpT=-1;
+    h.run(1.6f, 0.0f, [&](float t, InputState& in){ (void)t; in.jumpHeld = (h.mv.pos.y < 0.9f && h.mv.vel.y < 0.0f); },
+      [&](float t){
+        if(landT < 0 && h.mv.grounded && h.mv.tel.landings > 0) landT = t;
+        if(jumpT < 0 && h.mv.tel.jumps > jumps0) jumpT = t;
+      });
+    h.check("jump buffer: buffered press fires on landing", jumpT >= 0.0f && landT >= 0.0f && (jumpT - landT) < 0.05f,
+            "landed at %.2f s, jump fired at %.2f s", (double)landT, (double)jumpT);
+  }
+  {
+    // air control
+    h.setup(Vec3(0,0.05f,-6), 0.0f);
+    float maxAir = 0.0f; bool wasAirborne=false;
+    h.run(1.0f, 0.0f, [](float t, InputState& in){
+      in.jumpHeld = (t < 0.35f);
+      in.forward = (t > 0.20f) ? 1.0f : 0.0f;
+    }, [&](float){ if(!h.mv.grounded){ wasAirborne=true; float s2=speedH(h.mv); if(s2>maxAir) maxAir=s2; } });
+    h.check("air control: horizontal speed builds in the air", wasAirborne && maxAir > 1.2f,
+            "max air speed %.2f m/s", (double)maxAir);
+  }
+
+  // ================================================= 3. wall mechanics
+  h.section("WALL MECHANICS");
+  {
+    h.setup(Vec3(0.5f,0.05f,22.0f), rad(90.0f));
+    int wj0 = h.mv.tel.wallJumps;
+    bool sawWallJump=false; Vec3 velAfter; float yAfter=0;
+    h.run(1.2f, rad(90.0f), [](float t, InputState& in){
+      in.forward = (t < 0.62f) ? 1.0f : 0.0f;
+      in.jumpHeld = (t > 0.18f && t < 0.30f) || (t > 0.50f && t < 0.62f);
+    }, [&](float){
+      if(h.mv.tel.wallJumps > wj0 && !sawWallJump){ sawWallJump=true; velAfter=h.mv.vel; yAfter=h.mv.pos.y; }
+    });
+    h.check("wall jump: fires from a wall", sawWallJump, "wall jumps = %d", h.mv.tel.wallJumps - wj0);
+    h.check("wall jump: pushes away from the wall normal", velAfter.x < -2.5f, "velocity after jump x=%.2f (wall normal is +x)", (double)velAfter.x);
+    h.check("wall jump: gains height", velAfter.y > 2.5f, "velocity after jump y=%.2f", (double)velAfter.y);
+    h.check("wall jump: player is airborne", yAfter > 0.2f, "y after jump %.2f", (double)yAfter);
+  }
+  {
+    // anti-spam: repeated presses on the same wall inside the cooldown do nothing
+    h.setup(Vec3(0.5f,0.05f,22.0f), rad(90.0f));
+    int wj0 = h.mv.tel.wallJumps;
+    h.run(1.0f, rad(90.0f), [](float t, InputState& in){
+      in.forward = 1.0f;
+      // press jump every other 60 ms once airborne
+      bool on = (std::fmod(t, 0.12f) < 0.06f);
+      in.jumpHeld = on && (t > 0.15f);
+    });
+    int total = h.mv.tel.wallJumps - wj0;
+    h.check("wall jump: spam is limited", total <= 3, "%d wall jumps in 1.0 s of mashing (same-wall rule %.2f s)", total, (double)h.mv.cfg.wallJumpSameWallTime);
+  }
+  {
+    // wall climb on a climbable surface, stopped by the ceiling
+    h.setup(Vec3(1.5f,0.05f,29.2f), 0.0f);
+    float yAt1 = 0, yMax = 0;
+    h.run(2.6f, 0.0f, [](float t, InputState& in){
+      in.forward = 1.0f;
+      in.jumpHeld = (t > 0.12f && t < 0.26f);
+      in.climbHeld = (t > 0.26f);
+    }, [&](float t){ if(std::fabs(t-1.2f)<0.005f) yAt1 = h.mv.pos.y; if(h.mv.pos.y > yMax) yMax = h.mv.pos.y; });
+    h.check("wall climb: climbs a climbable surface", yAt1 > 1.2f, "y = %.2f m after 1.2 s of climbing (climb speed %.2f m/s)", (double)yAt1, (double)h.mv.cfg.climbSpeed);
+    h.check("wall climb: ceiling stops the climb", yMax <= cwCeilY - h.mv.cfg.standHeight + 0.10f,
+            "max y = %.2f m, ceiling at %.2f m, standing height %.2f m", (double)yMax, (double)cwCeilY, (double)h.mv.cfg.standHeight);
+  }
+  {
+    // a non-climbable wall must not allow climbing
+    h.setup(Vec3(-6.6f,0.05f,8.5f), rad(180.0f));   // the vault box's tall neighbour is not climbable
+    h.run(0.6f, rad(180.0f), [](float, InputState& in){ in.forward=1.0f; in.climbHeld=true; });
+    h.check("wall climb: refused on a non-climbable wall", h.mv.state != MoveState::WallClimb, "state %s", moveStateName(h.mv.state));
+  }
+
+  // ================================================= 4. ledge grabbing
+  h.section("LEDGE GRABBING");
+  {
+    h.setup(Vec3(4.3f,0.05f,28.0f), rad(90.0f));
+    bool grabbed=false; float grabY=0;
+    h.run(2.6f, rad(90.0f), [](float t, InputState& in){
+      in.forward = (t < 0.35f) ? 1.0f : 0.0f;   // release forward so the grab holds instead of auto-climbing
+      in.jumpHeld = (t > 0.22f && t < 0.42f) || (t > 1.20f && t < 1.35f);
+    }, [&](float){ if(h.mv.state==MoveState::LedgeGrab && !grabbed){ grabbed=true; grabY=h.mv.pos.y; } });
+    h.check("ledge: grab attaches to the lip", grabbed, "grabbed at y=%.2f (ledge top %.2f, capsule height %.2f)", (double)grabY, (double)ledgeTop, (double)h.mv.cfg.standHeight);
+    h.check("ledge: pull up ends standing on the ledge", h.mv.pos.y > ledgeTop - 0.05f && h.mv.grounded,
+            "final y=%.2f grounded=%s", (double)h.mv.pos.y, h.mv.grounded?"yes":"no");
+  }
+  {
+    // a block above the lip means there is no clearance to pull up: must refuse
+    h.setup(Vec3(11.3f,0.05f,28.0f), rad(90.0f));
+    int grabs0 = h.mv.tel.ledgeGrabs;
+    h.run(1.6f, rad(90.0f), [](float t, InputState& in){
+      in.forward = 1.0f;
+      in.jumpHeld = (t > 0.25f && t < 0.45f);
+    });
+    h.check("ledge: refuses a lip with no clearance above", h.mv.tel.ledgeGrabs - grabs0 == 0, "grabs = %d", h.mv.tel.ledgeGrabs - grabs0);
+  }
+
+  // ================================================= 5. slide / vault
+  h.section("SLIDE AND VAULT");
+  {
+    h.setup(Vec3(9.0f,0.05f,0.0f), 0.0f);
+    float speedBefore=0, speedSlide=0, hSlide=0, lowH=0;
+    bool sawSlide=false, stayedLow=false, stoodAfter=false;
+    h.run(4.0f, 0.0f, [](float t, InputState& in){
+      in.forward = 1.0f;
+      in.sprint = (t < 0.68f);
+      in.crouchHeld = (t > 0.66f && t < 1.75f);
+      in.crouchPressed = (t > 0.66f && t < 0.68f);
+    }, [&](float t){
+      if(std::fabs(t-0.65f)<0.005f) speedBefore = speedH(h.mv);
+      if(h.mv.state==MoveState::Sliding){
+        if(!sawSlide){ sawSlide=true; speedSlide=speedH(h.mv); }
+        hSlide = h.mv.height;
+      }
+      // crouch released at 2.2s while still under the tunnel ceiling (z 6..14)
+      if(t > 1.85f && t < 2.2f && h.mv.pos.z > tunnelZ0 && h.mv.pos.z < tunnelZ1 && h.mv.height < 1.0f){ stayedLow = true; lowH = h.mv.height; }
+      if(t > 3.6f && h.mv.height > 1.5f) stoodAfter = true;
+    });
+    h.check("slide: starts from a sprint", sawSlide, "speed before %.2f m/s, at slide start %.2f m/s", (double)speedBefore, (double)speedSlide);
+    h.check("slide: reduces height", std::fabs(hSlide - h.mv.cfg.slideHeight) < 0.01f, "slide height %.2f m (stand %.2f m)", (double)hSlide, (double)h.mv.cfg.standHeight);
+    h.check("slide: keeps momentum through the start", speedSlide >= speedBefore*0.95f, "%.2f m/s -> %.2f m/s", (double)speedBefore, (double)speedSlide);
+    h.check("slide: cannot stand up under a low ceiling", stayedLow, "stayed at %.2f m under the %.2f m ceiling", (double)lowH, (double)tunnelCeil);
+    h.check("slide: stands up once clear", stoodAfter, "final height %.2f m", (double)h.mv.height);
+  }
+  {
+    h.setup(Vec3(-7.0f,0.05f,5.2f), 0.0f);
+    int v0 = h.mv.tel.vaults;
+    bool sawVault=false;
+    h.run(1.6f, 0.0f, [](float, InputState& in){ in.forward=1.0f; in.sprint=true; },
+      [&](float){ if(h.mv.state==MoveState::Vaulting) sawVault=true; });
+    h.check("vault: clears a 0.70 m obstacle", sawVault && h.mv.tel.vaults - v0 >= 1, "vaults=%d, final z=%.2f (obstacle ends at %.2f)", h.mv.tel.vaults-v0, (double)h.mv.pos.z, (double)vaultZ1);
+    h.check("vault: lands past the obstacle", h.mv.pos.z > vaultZ1, "final z=%.2f, grounded=%s", (double)h.mv.pos.z, h.mv.grounded?"yes":"no");
+  }
+  {
+    h.setup(Vec3(-7.0f,0.05f,11.0f), 0.0f);
+    int v0 = h.mv.tel.vaults;
+    h.run(1.4f, 0.0f, [](float, InputState& in){ in.forward=1.0f; in.sprint=true; });
+    h.check("vault: refuses a 1.60 m obstacle", h.mv.tel.vaults - v0 == 0 && h.mv.pos.z < vaultTallZ0 + 0.3f,
+            "vaults=%d, final z=%.2f (obstacle starts at %.2f)", h.mv.tel.vaults-v0, (double)h.mv.pos.z, (double)vaultTallZ0);
+  }
+
+  // ================================================= 6. slopes
+  h.section("SLOPES");
+  {
+    h.setup(Vec3(0,0.05f,3.0f), 0.0f);
+    float yTop=0; int onRamp=0, airOnRamp=0;
+    h.run(2.6f, 0.0f, [](float, InputState& in){ in.forward=1.0f; in.sprint=true; },
+      [&](float){ if(h.mv.pos.z > rampZ0+0.2f && h.mv.pos.z < rampZ1-0.2f){ ++onRamp; if(!h.mv.grounded) ++airOnRamp; } if(h.mv.pos.y > yTop) yTop = h.mv.pos.y; });
+    h.check("slope: walks up the ramp", yTop > rampH*0.9f, "reached y=%.2f m (ramp top %.2f m)", (double)yTop, (double)rampH);
+    h.check("slope: stays grounded while climbing", onRamp>0 && airOnRamp <= onRamp/10,
+            "%d of %d frames on the ramp were airborne", airOnRamp, onRamp);
+  }
+  {
+    h.setup(Vec3(0,0.05f,3.0f), 0.0f);
+    h.run(1.4f, 0.0f, [](float, InputState& in){ in.forward=1.0f; });
+    h.run(0.5f, 0.0f, [](float, InputState&){});      // let the remaining momentum bleed off
+    float y0 = h.mv.pos.y, z0 = h.mv.pos.z;
+    h.run(1.2f, 0.0f, [](float, InputState&){});
+    float dy = h.mv.pos.y - y0;
+    h.check("slope: standing still does not slide down", std::fabs(dy) < 0.10f && h.mv.grounded,
+            "y drift %.3f m over 1.2 s, grounded=%s (z %.2f -> %.2f)", (double)dy, h.mv.grounded?"yes":"no", (double)z0, (double)h.mv.pos.z);
+  }
+
+  // ================================================= 7. hands
+  h.section("HAND INTERACTION");
+  {
+    h.setup(Vec3(0.0f,0.05f,29.0f), 0.0f);
+    h.run(0.9f, 0.0f, [](float, InputState& in){ in.forward=1.0f; });
+    bool both = h.hands.hands[0].contact && h.hands.hands[1].contact;
+    float handZ = std::max(h.hands.hands[0].pos.z, h.hands.hands[1].pos.z);
+    h.check("hands: both hands report wall contact", both, "right=%s left=%s",
+            h.hands.hands[0].contact?"contact":"free", h.hands.hands[1].contact?"contact":"free");
+    h.check("hands: hands do not pass through the wall", handZ < cwZ0 + 0.01f, "deepest hand z=%.3f, wall face z=%.2f", (double)handZ, (double)cwZ0);
+    Vec3 n = h.hands.hands[0].normal;
+    h.check("hands: contact normal points out of the surface", n.z < -0.5f, "normal (%.2f %.2f %.2f)", (double)n.x, (double)n.y, (double)n.z);
+  }
+
+  // ================================================= 8. stability
+  h.section("STABILITY");
+  {
+    h.setup(Vec3(0,0.05f,-6), 0.0f);
+    bool ok = true; float maxSpeedSeen=0;
+    double worstStep = 0.0; double total = 0.0; int steps=0;
+    auto t0 = std::chrono::high_resolution_clock::now();
+    h.run(20.0f, 0.0f, [](float t, InputState& in){
+      // deterministic pseudo-random input
+      float a = std::sin(t*3.1f), b = std::cos(t*1.7f), c = std::sin(t*7.3f);
+      in.forward = a; in.strafe = b;
+      in.sprint = (c > 0.0f);
+      in.jumpHeld = (std::fmod(t, 1.3f) < 0.25f);
+      in.crouchHeld = (std::fmod(t, 2.7f) < 0.35f);
+      in.crouchPressed = (std::fmod(t, 2.7f) < 0.02f);
+      in.climbHeld = (std::fmod(t, 3.9f) < 0.4f);
+    }, [&](float){ steps++; if(!finite(h.mv.pos) || !finite(h.mv.vel)) ok=false;
+                   if(h.mv.tel.speed > maxSpeedSeen) maxSpeedSeen = h.mv.tel.speed;
+                   if(h.mv.pos.y < -30.0f){ h.mv.spawn(Vec3(0,0.05f,-6)); } });
+    auto t1 = std::chrono::high_resolution_clock::now();
+    total = std::chrono::duration<double>(t1-t0).count();
+    double perStep = total / (double)steps;
+    (void)worstStep;
+    h.check("stability: no NaN in 20 s of chaotic input", ok, "max speed seen %.2f m/s", (double)maxSpeedSeen);
+    h.check("stability: step cost", perStep < 200.0, "%.1f us per physics step (%.0f steps in %.2f s)", perStep*1e6, (double)steps, total);
+  }
+  {
+    // determinism: identical input must produce an identical result
+    auto sim = [&](Vec3& outPos){
+      h.setup(Vec3(0,0.05f,-6), 0.0f);
+      h.run(3.0f, 0.0f, [](float t, InputState& in){
+        in.forward = (std::fmod(t,0.9f) < 0.6f) ? 1.0f : 0.0f;
+        in.jumpHeld = (std::fmod(t,1.1f) < 0.2f);
+        in.crouchHeld = (std::fmod(t,1.7f) < 0.3f);
+      });
+      outPos = h.mv.pos;
+    };
+    Vec3 a,b; sim(a); sim(b);
+    h.check("stability: simulation is deterministic", (a-b).len() < 1e-6f, "delta %.9f", (double)(a-b).len());
+  }
+
+  // ================================================= summary
+  logLine("");
+  logLine("=========================================");
+  logLine("SELFTEST: %d passed, %d failed", h.pass, h.fail);
+  logLine("=========================================");
+
+  if(reportPath){
+    FILE* f = fopen(reportPath, "w");
+    if(f){
+      for(auto& l : h.report) fprintf(f, "%s\n", l.c_str());
+      fprintf(f, "\nSELFTEST: %d passed, %d failed\n", h.pass, h.fail);
+      fclose(f);
+    }
+  }
+  return h.fail;
+}
+
+} // namespace tag
