@@ -41,5 +41,7 @@ struct TestWorld {
 };
 
 void buildTestWorld(TestWorld& tw);
+// The social hub: a small courtyard you can walk, jump and climb around while you wait.
+void buildLobbyWorld(TestWorld& tw);
 
 } // namespace tag

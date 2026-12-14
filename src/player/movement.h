@@ -79,7 +79,8 @@ struct MovementSettings {
   float shoulderTrigger      = 1.70f;  // boom shorter than this slides the camera to the shoulder
   float shoulderKick         = 0.90f;  // how far sideways the camera slides at the shortest boom
   float shoulderLift         = 0.22f;  // and how far up
-  float bodyHideRadius       = 0.40f;  // your own body is only skipped when the camera is this close to its chest
+  float bodyHideRadius       = 0.40f;
+  float mouseSensitivity     = 0.0022f;  // radians per mouse count  // your own body is only skipped when the camera is this close to its chest
 
   // 0 = responsive (default), 1 = the original looser momentum tuning
   float tuningPreset         = 0.0f;

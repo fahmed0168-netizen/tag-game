@@ -3,7 +3,7 @@
 A multiplayer parkour tag game written in **pure C++17 + OpenGL 3.3, with no engine**.
 Windows 64-bit. Built for low-end hardware (NVIDIA GT 210, Core 2 Duo, 8 GB RAM).
 
-This repository currently contains **phases 1 to 5** of the design: a hand-made platform
+This repository currently contains **phases 1 to 6** of the design: a hand-made platform
 layer and renderer, a complete movement system, and the tag gameplay layer - player states,
 server-authoritative tag detection, cooldowns, four game modes, a round manager with a
 results screen, an in-round HUD, and simple bots you can play against. Menus, maps, lobby,
@@ -11,7 +11,7 @@ cosmetics and audio come later.
 
 ## Download
 
-Grab `TAG-GAME-v0.5.0-win64.zip` from the [latest release](../../releases/latest),
+Grab `TAG-GAME-v0.6.0-win64.zip` from the [latest release](../../releases/latest),
 unzip it anywhere and run `TAG-GAME.exe`. No installer, no runtime, no .NET, no
 Visual C++ redistributable.
 
@@ -101,6 +101,33 @@ system. See [REPORT.md](REPORT.md) for the measured numbers and for what is not 
 ![vaulting](screenshots/23-vault.png)
 ![looking right](screenshots/29-look-mouse-right.png)
 ![third person](screenshots/31-third-person-run.png)
+
+## Main menu and the 3D lobby
+
+The game opens on a menu in front of the lobby itself, and Play puts you inside a walkable social
+hub: a courtyard with a raised stage, four spawn pads, climbable pillars, planters and a portal
+frame. You can run, jump and slide around it while you wait, and every other player in the room
+is there with you, animated from the same replicated movement the match uses.
+
+- **Play** hosts a LAN room and walks you into the hub.
+- **Quick Match** scans the LAN and joins the first room that answers; if nothing answers it
+  hosts one and tells you so.
+- **Browse Rooms** lists what the scan actually found, with each room's address, player count and
+  room code. Click a room to join.
+- **Private Room** hosts without advertising on the LAN.
+- **Join by Code** takes the 12 character code and dials the address it carries.
+- **Customize** is listed and labelled as not in this build: there are no cosmetics until that
+  phase, and a dead button is worse than an honest one.
+- **Settings** edits the real values: camera, invert X and Y, mouse sensitivity, max players.
+- **Credits**, and **Exit Game**.
+
+In the room: `M` mode, `P` map, `R` ready, `F` start (host only), `ESC` leave. The room panel
+shows the name, the code, the mode, the map and the player count; the player list shows who is
+host and who is ready.
+
+**LAN only.** There is no matchmaking, relay or lobby service, and the browser is a UDP beacon
+on port 7778 that hosts answer. Four maps from the design document are listed in the map field
+and marked as not in this build until the maps phase; one map is playable.
 
 ## Multiplayer
 

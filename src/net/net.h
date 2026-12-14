@@ -4,6 +4,7 @@
 #include <vector>
 #include "protocol.h"
 #include "../game/match.h"
+#include "../game/lobby.h"
 
 struct _ENetHost;
 struct _ENetPeer;
@@ -34,6 +35,16 @@ public:
   bool running() const { return host_ != nullptr; }
 
   void poll(RoundManager& match, float now);          // joins, inputs, leaves, timeouts
+  // lobby mode: joins go into a Lobby instead of a match, and positions are broadcast as a
+  // lobby snapshot. The host stays authoritative for who is in the room and what it is set to.
+  void pollLobby(Lobby& lobby, float now);
+  void broadcastRoomState(const Lobby& lobby);
+  void broadcastLobbySnapshot(const std::vector<Participant>& players, float now);
+  void broadcastStart(int mode, int map);
+  int  lobbyJoins() const { return lobbyJoins_; }
+  bool lobbyInputFor(int id, InputState& out) const;
+  const std::vector<int>& readyToggles() const { return readyToggles_; }
+  void clearReadyToggles(){ readyToggles_.clear(); }
   void broadcastSnapshot(const RoundManager& match, float now);
   void broadcastTag(int from, int to, float distance);
   void broadcastRound(const MatchResults& r, RoundPhase phase);
@@ -55,6 +66,9 @@ private:
   std::vector<PeerInfo> peers_;
   int nextPlayerId_ = 1;
   int maxPlayers_ = kMaxPlayers;
+  int lobbyJoins_ = 0;
+  std::vector<int> readyToggles_;
+  std::vector<std::pair<int, InputState>> lobbyInputs_;
   int snapshotsSent_ = 0, joins_ = 0, leaves_ = 0, rejects_ = 0;
   float lastSnapshotBytes_ = 0.0f;
   char lastEvent_[160] = "no events yet";
@@ -97,6 +111,9 @@ public:
   const char* lastEvent() const { return lastEvent_; }
   bool  takeTag(int& from, int& to, float& distance);
   bool  takeRound(RoundReport& out);
+  bool  takeRoomState(RoomState& out);
+  bool  takeStart(int& mode, int& map);
+  void  sendReady(bool ready);
   void  sendHello(float now);
   int   packetsLost() const { return lost_; }
 
@@ -121,6 +138,8 @@ private:
   std::vector<Snapshot> history_;    // newest last
   bool haveTag_ = false; int tagFrom_ = -1, tagTo_ = -1; float tagDist_ = 0.0f;
   bool haveRound_ = false; RoundReport round_;
+  bool haveRoom_ = false; RoomState room_;
+  bool haveStart_ = false; int startMode_ = 0, startMap_ = 0;
   std::string name_ = "PLAYER";
   float lastHelloSent_ = -1.0f;
   char lastEvent_[160] = "not connected";

@@ -21,6 +21,10 @@ static bool g_resized=false;
 static bool g_focus=true;
 static float g_mdx=0, g_mdy=0;
 static bool  g_mouseCaptured=false;
+static bool  g_clicked=false;
+static char  g_text[32]={};
+static int   g_textLen=0;
+static bool  g_backspace=false;
 static POINT g_lastCursor{0,0};
 
 static int mapKey(WPARAM vk){
@@ -43,6 +47,8 @@ static int mapKey(WPARAM vk){
     case VK_F1: return KEY_F1; case VK_F2: return KEY_F2; case VK_F5: return KEY_F5; case VK_F12: return KEY_F12;
     case 'R': return KEY_R;
     case VK_UP: return KEY_UP; case VK_DOWN: return KEY_DOWN; case VK_LEFT: return KEY_LEFT; case VK_RIGHT: return KEY_RIGHT;
+    case 'F': return KEY_F; case 'M': return KEY_M; case 'P': return KEY_P;
+    case VK_RETURN: return KEY_ENTER;
     default: return -1;
   }
 }
@@ -66,6 +72,15 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l){
     case WM_KEYUP: case WM_SYSKEYUP: {
       int k = mapKey(w);
       if(k>=0) g_keys[k]=false;
+      return 0;
+    }
+    case WM_CHAR: {
+      if(w == 8) g_backspace = true;
+      else if(w >= 32 && w < 127 && g_textLen < 31) g_text[g_textLen++] = (char)w;
+      return 0;
+    }
+    case WM_LBUTTONDOWN: {
+      g_clicked = true;
       return 0;
     }
     case WM_MOUSEMOVE: {
@@ -163,6 +178,8 @@ public:
   bool pump(RawInput& in) override {
     memset(g_pressed, 0, sizeof(g_pressed));
     g_mdx = g_mdy = 0;
+    g_clicked = false;
+    g_textLen = 0; g_backspace = false;
     MSG msg;
     while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){
       if(msg.message == WM_QUIT) return false;
@@ -170,6 +187,11 @@ public:
       DispatchMessageW(&msg);
     }
     in.mouseDX = g_mdx; in.mouseDY = g_mdy;
+    in.clicked = g_clicked;
+    in.textLen = g_textLen;
+    for(int i=0;i<g_textLen;++i) in.text[i] = g_text[i];
+    in.backspace = g_backspace;
+    { POINT p; GetCursorPos(&p); ScreenToClient(hwnd_, &p); in.mouseX = (float)p.x; in.mouseY = (float)p.y; }
     for(int i=0;i<KEY_COUNT;i++){ in.down[i]=g_keys[i]; in.pressed[i]=g_pressed[i]; }
     in.winW = g_w; in.winH = g_h;
     in.resized = g_resized; g_resized = false;
@@ -200,6 +222,7 @@ public:
   }
 
   void sleepMs(int ms) override { Sleep(ms); }
+  void setMouseCapture(bool on) override { g_mouseCaptured = on; ShowCursor(on ? FALSE : TRUE); }
   const char* name() const override { return "win32"; }
 
 private:

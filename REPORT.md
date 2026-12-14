@@ -396,3 +396,76 @@ a sample, a full session refusing a second client, and the host noticing a clien
   207 snapshots at 22.8/s, 1665 B/s, and the client handled the host closing. That is wine, not
   Windows, and not the GT 210, so the Windows path is exercised but not on real hardware.
 - **Scripted input.** Both sides were driven by the test script, not by two people with keyboards.
+
+
+# Phase 6 - main menu and the 3D social lobby
+
+## What was built
+
+- **Main menu in front of the lobby.** Play, Quick Match, Browse Rooms, Private Room, Join by
+  Code, Customize, Settings, Credits, Exit Game. The menu is drawn over the lobby itself, which
+  orbits slowly behind it, so it is never a flat wall of text. Every entry does something real
+  except Customize, which is greyed and labelled "cosmetics are a later phase", and the four
+  future maps, which are named in the map field and marked not in this build.
+- **A 3D lobby you walk around.** A 52x52 courtyard: raised central stage with two ramps, four
+  spawn pads, a ring of eight climbable pillars, planters to hop between, a portal frame marking
+  where a match starts, and a low outer wall with gaps. Plain boxes merged into one static mesh,
+  built for the same hardware floor as the rest of the game.
+- **Players in the hub are the replicated path from phase 5.** The host applies each client's
+  input to that client's body in the lobby and broadcasts lobby snapshots at 25 Hz; clients
+  predict their own body and interpolate everyone else 100 ms behind. The tag rules do not run
+  in the hub, but the movement, animation and replication are the same code.
+- **Room management.** Create (Play, Private Room), join by IP (`--connect`), join by room code
+  (menu screen or `--code`), browse (LAN scan), quick match (scan then join, or host and say so),
+  leave (ESC), player list with host indicator and ready state, ready toggle, max players
+  configurable in Settings (10 by default, never hardcoded), and the host starting the match
+  with the mode and map chosen in the room.
+- **Room codes without a service.** A code packs the host's IPv4 and port into 12 base32
+  characters with two check characters, so a mistyped code is refused instead of dialling the
+  wrong machine. Two self-test checks cover the round trip and the rejection.
+- **Browse and quick match on what a LAN actually has.** A beacon on UDP 7778 that hosts answer,
+  and a browser that probes the loopback and the broadcast address.
+
+## Proof: two real processes
+
+Run on the final build. The host printed its room code, and the client joined with nothing but
+that code:
+
+- host: `hosting 'MY ROOM' on UDP 7845, code FXHCAAAA9DNH`
+- client: `'FXHCAAAA9DNH' decodes to 127.0.0.1:7845`, then `joined the room (2/10)`
+- both sides: `both sides in the hub: 2 players in the room, 2 bodies in the scene`
+- host: `start sent: mode 1 map 0`, `match starting: mode INFECTION, 2 players`
+- both sides: the match, then `back in the room after the match`
+
+Screenshots from both processes are in `screenshots/`: `host-02-lobby-together` and
+`client-02-lobby-together` (both players standing in the hub, seen from each side),
+`host-03-match-start` / `client-03-match-start`, `host-04-match-result` /
+`client-04-match-result`, plus the menu, settings, credits and lobby screens from `--uishot`.
+
+Discovery, run against a live host: the scan found the same room twice, once on the loopback and
+once on the LAN address, with its player count, mode and code -
+`ROOM 'MY ROOM' at 172.20.23.117:7841  1/10  mode CLASSIC TAG  code BXHCAAAA9DVQ`.
+
+## Checks
+
+**99 passed, 0 failed**: the 97 from before plus a room-code round trip and a mistyped-code
+rejection.
+
+## What is NOT verified, plainly
+
+- **LAN only, and only two machines in practice.** Discovery was proven on one machine (loopback
+  and the host's own LAN address). Nothing crossed between two physical machines.
+- **No service exists for browse or matchmaking**, by design: the browser is a beacon on the LAN
+  and the UI says "LAN only" where that matters.
+- **The host's own displayed code is loopback-based.** It encodes 127.0.0.1 and the room port,
+  which is right for a second process on the same machine and wrong across a LAN. A LAN player
+  should use Browse Rooms, which builds the code from the address the scan actually reached, or
+  type the host's IP. This is a real wart, not a hidden one.
+- **The code-entry screen was not driven by a human or by scripted keystrokes.** The join path it
+  calls (decode, then connect) is the one proven above with `--code`, and the text field itself
+  only appends typed characters.
+- **One map.** The four maps from the design document are listed and marked as not in this build;
+  map selection therefore has a single real entry until the maps phase.
+- **Max players is configurable and defaults to 10, but only two real clients were ever in a
+  room.** Ten-peer behaviour is untested.
+- **Wine, Xvfb and llvmpipe**, not real Windows and not the GT 210. Scripted input on both sides.

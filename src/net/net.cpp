@@ -156,6 +156,20 @@ void NetServer::poll(RoundManager& match, float now){
         Writer w; writeHeader(w, MsgPong); w.u32(r.u32());
         ENetPacket* pk = enet_packet_create(w.buf.data(), w.buf.size(), 0);
         enet_peer_send(ev.peer, 0, pk);
+      } else if(type == MsgInput && info && info->welcomed){
+        // the hub replicates movement too: the host applies each client's input to its body
+        InputState in;
+        in.forward = r.f32();
+        in.strafe = r.f32();
+        in.yaw = r.f32();
+        uint8_t flags = r.u8();
+        in.sprint = (flags & 1) != 0;
+        in.jumpHeld = (flags & 2) != 0;
+        in.crouchHeld = (flags & 4) != 0;
+        in.climbHeld = (flags & 8) != 0;
+        bool stored = false;
+        for(auto& e : lobbyInputs_) if(e.first == info->playerId){ e.second = in; stored = true; break; }
+        if(!stored) lobbyInputs_.push_back(std::make_pair(info->playerId, in));
       } else if(type == MsgBye && info && info->welcomed){
         match.removeRemotePlayer(info->playerId);
         info->welcomed = false;
@@ -242,6 +256,204 @@ void NetServer::broadcastBye(const char* reason){
   ENetPacket* pk = enet_packet_create(w.buf.data(), w.buf.size(), ENET_PACKET_FLAG_RELIABLE);
   enet_host_broadcast(host_, 1, pk);
   enet_host_flush(host_);
+}
+
+
+// ------------------------------------------------------------------ lobby server
+void NetServer::pollLobby(Lobby& lobby, float now){
+  if(!host_) return;
+  ENetEvent ev;
+  while(enet_host_service(host_, &ev, 0) > 0){
+    if(ev.type == ENET_EVENT_TYPE_CONNECT){
+      PeerInfo info;
+      info.peer = ev.peer;
+      info.lastHeard = now;
+      peers_.push_back(info);
+      snprintf(lastEvent_, sizeof(lastEvent_), "peer connected, waiting for hello");
+      logLine("[lobby] %s", lastEvent_);
+    } else if(ev.type == ENET_EVENT_TYPE_DISCONNECT){
+      for(size_t i=0;i<peers_.size();++i){
+        if(peers_[i].peer != ev.peer) continue;
+        if(peers_[i].welcomed){
+          for(size_t j=0;j<lobby.players.size();++j){
+            if(lobby.players[j].id != peers_[i].playerId) continue;
+            snprintf(lastEvent_, sizeof(lastEvent_), "%s left the room", lobby.players[j].name.c_str());
+            logLine("[lobby] %s", lastEvent_);
+            lobby.players.erase(lobby.players.begin() + (long)j);
+            break;
+          }
+          ++leaves_;
+        }
+        peers_.erase(peers_.begin() + (long)i);
+        broadcastRoomState(lobby);
+        break;
+      }
+    } else if(ev.type == ENET_EVENT_TYPE_RECEIVE){
+      Reader r(ev.packet->data, ev.packet->dataLength);
+      uint8_t type = r.u8();
+      uint8_t ver = r.u8();
+      PeerInfo* info = nullptr;
+      for(auto& p : peers_) if(p.peer == ev.peer){ info = &p; break; }
+      if(info) info->lastHeard = now;
+      if(ver != kProtocolVersion){
+        Writer w; writeHeader(w, MsgReject); w.u8(RejectVersion);
+        ENetPacket* pk = enet_packet_create(w.buf.data(), w.buf.size(), ENET_PACKET_FLAG_RELIABLE);
+        enet_peer_send(ev.peer, 1, pk);
+        ++rejects_;
+      } else if(type == MsgHello && info && !info->welcomed){
+        std::string who = r.str(14);
+        if(who.empty()) who = "PLAYER";
+        if((int)lobby.players.size() >= lobby.maxPlayers){
+          Writer w; writeHeader(w, MsgReject); w.u8(RejectFull);
+          ENetPacket* pk = enet_packet_create(w.buf.data(), w.buf.size(), ENET_PACKET_FLAG_RELIABLE);
+          enet_peer_send(ev.peer, 1, pk);
+          ++rejects_;
+          snprintf(lastEvent_, sizeof(lastEvent_), "rejected %s: room full (%d/%d)", who.c_str(), (int)lobby.players.size(), lobby.maxPlayers);
+          logLine("[lobby] %s", lastEvent_);
+        } else {
+          int id = 1;
+          for(const auto& p : lobby.players) if(p.id >= id) id = p.id + 1;
+          LobbyPlayer lp;
+          lp.id = id; lp.name = who; lp.ready = false; lp.isHost = false;
+          lp.shirt = id % 8;
+          lp.pos = Vec3(std::sin((float)id) * 4.0f, 0.05f, std::cos((float)id) * 4.0f);
+          lobby.players.push_back(lp);
+          info->playerId = id;
+          info->welcomed = true;
+          info->name = who;
+          ++joins_; ++lobbyJoins_;
+          Writer w; writeHeader(w, MsgWelcome); w.u8((uint8_t)id); w.u8((uint8_t)lobby.modeIndex); w.f32(0.0f);
+          ENetPacket* pk = enet_packet_create(w.buf.data(), w.buf.size(), ENET_PACKET_FLAG_RELIABLE);
+          enet_peer_send(ev.peer, 1, pk);
+          snprintf(lastEvent_, sizeof(lastEvent_), "%s joined the room (%d/%d)", who.c_str(), (int)lobby.players.size(), lobby.maxPlayers);
+          logLine("[lobby] %s", lastEvent_);
+          broadcastRoomState(lobby);
+        }
+      } else if(type == MsgReady && info && info->welcomed){
+        bool ready = r.u8() != 0;
+        for(auto& p : lobby.players){
+          if(p.id != info->playerId) continue;
+          p.ready = ready;
+          snprintf(lastEvent_, sizeof(lastEvent_), "%s is %s", p.name.c_str(), ready ? "ready" : "not ready");
+          logLine("[lobby] %s", lastEvent_);
+          break;
+        }
+        readyToggles_.push_back(info->playerId);
+        broadcastRoomState(lobby);
+      } else if(type == MsgBye && info && info->welcomed){
+        for(size_t j=0;j<lobby.players.size();++j){
+          if(lobby.players[j].id != info->playerId) continue;
+          snprintf(lastEvent_, sizeof(lastEvent_), "%s left the room", lobby.players[j].name.c_str());
+          logLine("[lobby] %s", lastEvent_);
+          lobby.players.erase(lobby.players.begin() + (long)j);
+          break;
+        }
+        info->welcomed = false;
+        ++leaves_;
+        broadcastRoomState(lobby);
+      }
+      enet_packet_destroy(ev.packet);
+    }
+  }
+  for(auto& p : peers_) p.rttMs = (float)p.peer->roundTripTime;
+  for(size_t i=0;i<peers_.size();){
+    if(now - peers_[i].lastHeard > kConnectTimeout){
+      snprintf(lastEvent_, sizeof(lastEvent_), "%s timed out", peers_[i].name.empty() ? "a peer" : peers_[i].name.c_str());
+      logLine("[lobby] %s", lastEvent_);
+      if(peers_[i].welcomed){
+        for(size_t j=0;j<lobby.players.size();++j) if(lobby.players[j].id == peers_[i].playerId){ lobby.players.erase(lobby.players.begin() + (long)j); break; }
+        ++leaves_;
+      }
+      enet_peer_reset(peers_[i].peer);
+      peers_.erase(peers_.begin() + (long)i);
+      broadcastRoomState(lobby);
+      continue;
+    }
+    ++i;
+  }
+}
+
+bool NetServer::lobbyInputFor(int id, InputState& out) const {
+  for(const auto& e : lobbyInputs_) if(e.first == id){ out = e.second; return true; }
+  return false;
+}
+
+void NetServer::broadcastRoomState(const Lobby& lobby){
+  if(!host_) return;
+  RoomState rs;
+  rs.name = lobby.roomName;
+  rs.code = lobby.code;
+  rs.mode = (uint8_t)lobby.modeIndex;
+  rs.map = (uint8_t)lobby.mapIndex;
+  rs.maxPlayers = (uint8_t)lobby.maxPlayers;
+  rs.flags = (uint8_t)((lobby.privateRoom ? 1 : 0) | (lobby.starting ? 2 : 0));
+  for(const auto& p : lobby.players){
+    RoomPlayerWire w;
+    w.id = (uint8_t)p.id;
+    w.name = p.name;
+    w.flags = (uint8_t)((p.isHost ? 1 : 0) | (p.ready ? 2 : 0) | (p.isBot ? 4 : 0));
+    w.shirt = (uint8_t)p.shirt;
+    rs.players.push_back(w);
+  }
+  Writer w;
+  writeRoomState(w, rs);
+  ENetPacket* pk = enet_packet_create(w.buf.data(), w.buf.size(), ENET_PACKET_FLAG_RELIABLE);
+  enet_host_broadcast(host_, 1, pk);
+}
+
+void NetServer::broadcastLobbySnapshot(const std::vector<Participant>& players, float now){
+  if(!host_) return;
+  Snapshot s;
+  s.serverTime = now;
+  s.phase = kPhaseLobby;
+  s.modeIndex = 0;
+  for(const auto& p : players){
+    SnapPlayer sp;
+    sp.id = (uint8_t)p.id;
+    sp.pos = p.move.pos;
+    sp.yaw = p.isLocal ? p.aiYaw : (p.move.tel.speedH > 0.1f ? std::atan2(p.move.vel.x, p.move.vel.z) : p.aiYaw);
+    sp.state = 0;
+    sp.flags = (uint8_t)((p.isBot ? 4 : 0) | (p.isLocal ? 8 : 0));
+    sp.shirt = (uint8_t)shirtIndexOf(p.shirt);
+    sp.name = p.name;
+    s.players.push_back(sp);
+  }
+  Writer w;
+  writeSnapshot(w, s);
+  ENetPacket* pk = enet_packet_create(w.buf.data(), w.buf.size(), ENET_PACKET_FLAG_UNSEQUENCED);
+  enet_host_broadcast(host_, 0, pk);
+  lastSnapshotBytes_ = (float)w.buf.size();
+  ++snapshotsSent_;
+}
+
+void NetServer::broadcastStart(int mode, int map){
+  if(!host_) return;
+  Writer w; writeHeader(w, MsgStart); w.u8((uint8_t)mode); w.u8((uint8_t)map);
+  ENetPacket* pk = enet_packet_create(w.buf.data(), w.buf.size(), ENET_PACKET_FLAG_RELIABLE);
+  enet_host_broadcast(host_, 1, pk);
+  logLine("[lobby] start sent: mode %d map %d", mode, map);
+}
+
+// ------------------------------------------------------------------ lobby client
+bool NetClient::takeRoomState(RoomState& out){
+  if(!haveRoom_) return false;
+  out = room_;
+  haveRoom_ = false;
+  return true;
+}
+
+bool NetClient::takeStart(int& mode, int& map){
+  if(!haveStart_) return false;
+  mode = startMode_; map = startMap_;
+  haveStart_ = false;
+  return true;
+}
+
+void NetClient::sendReady(bool ready){
+  if(!host_ || state_ != Connected || !peer_) return;
+  Writer w; writeHeader(w, MsgReady); w.u8(ready ? 1 : 0);
+  ENetPacket* pk = enet_packet_create(w.buf.data(), w.buf.size(), ENET_PACKET_FLAG_RELIABLE);
+  enet_peer_send(peer_, 1, pk);
 }
 
 // ------------------------------------------------------------------ client
@@ -346,6 +558,14 @@ void NetClient::poll(float now){
           history_.push_back(s);
           if(history_.size() > 16) history_.erase(history_.begin());
         }
+      } else if(type == MsgRoomState){
+        RoomState rs;
+        if(readRoomState(r, rs)){ room_ = rs; haveRoom_ = true; }
+      } else if(type == MsgStart){
+        startMode_ = (int)r.u8();
+        startMap_ = (int)r.u8();
+        haveStart_ = true;
+        logLine("[lobby] host started: mode %d map %d", startMode_, startMap_);
       } else if(type == MsgTag){
         tagFrom_ = (int)r.u8();
         tagTo_ = (int)r.u8();

@@ -549,6 +549,31 @@ int RoundManager::addRemotePlayer(const std::string& name, int shirtIndex){
   return p.id;
 }
 
+// Same as addRemotePlayer but keeps the id the lobby gave this player, so the id a client was
+// told at join time is the id it owns in the match.
+int RoundManager::addRemotePlayerWithId(int id, const std::string& name, int shirtIndex){
+  if((int)players_.size() >= 10) return -1;
+  Participant p;
+  p.id = id;
+  p.isRemote = true;
+  p.name = name.empty() ? std::string("PLAYER") : name;
+  p.shirt = net::shirtForIndex(shirtIndex);
+  const Vec3 ring[] = {{3.0f,0,-3.0f},{-3.0f,0,-3.0f},{3.0f,0,3.0f},{-3.0f,0,3.0f},
+                       {6.0f,0,0.0f},{-6.0f,0,0.0f},{0.0f,0,5.5f},{0.0f,0,-5.5f},{7.0f,0,7.0f},{-7.0f,0,-7.0f}};
+  Vec3 off = ring[id % 10];
+  p.spawn = Vec3(spawn_.x + off.x, spawn_.y, spawn_.z + off.z);
+  p.spawnYaw = spawnYaw_;
+  if(!players_.empty()) p.move.cfg = players_[0].move.cfg;
+  p.move.spawn(p.spawn);
+  p.baseGroundSpeed = p.move.cfg.maximumGroundSpeed;
+  p.baseAirSpeed = p.move.cfg.maximumAirSpeed;
+  if(mode_) mode_->start(players_, clock_);
+  players_.push_back(p);
+  if(id >= nextId_) nextId_ = id + 1;
+  logLine("[match] remote player %s joined as id %d (%d players)", p.name.c_str(), p.id, (int)players_.size());
+  return p.id;
+}
+
 void RoundManager::removeRemotePlayer(int id){
   for(size_t i=0;i<players_.size();++i){
     if(players_[i].id == id && players_[i].isRemote){

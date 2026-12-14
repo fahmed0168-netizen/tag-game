@@ -34,17 +34,29 @@ public:
     memset(in.pressed, 0, sizeof(in.pressed));
     in.mouseDX = in.mouseDY = 0;
     in.resized = false;
+    in.clicked = false; in.wheelUp = false; in.wheelDown = false;
+    in.textLen = 0; in.backspace = false;
     SDL_Event e;
     while(SDL_PollEvent(&e)){
       switch(e.type){
         case SDL_QUIT: return false;
-        case SDL_MOUSEMOTION: in.mouseDX += (float)e.motion.xrel; in.mouseDY += (float)e.motion.yrel; break;
+        case SDL_MOUSEMOTION: in.mouseDX += (float)e.motion.xrel; in.mouseDY += (float)e.motion.yrel; in.mouseX = (float)e.motion.x; in.mouseY = (float)e.motion.y; break;
+        case SDL_MOUSEBUTTONDOWN:
+          if(e.button.button == SDL_BUTTON_LEFT){ in.clicked = true; in.mouseX = (float)e.button.x; in.mouseY = (float)e.button.y; }
+          break;
+        case SDL_MOUSEWHEEL:
+          if(e.wheel.y > 0) in.wheelUp = true; else if(e.wheel.y < 0) in.wheelDown = true;
+          break;
         case SDL_WINDOWEVENT:
           if(e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || e.window.event == SDL_WINDOWEVENT_RESIZED){
             w_ = e.window.data1; h_ = e.window.data2; in.resized = true;
           }
           break;
+        case SDL_TEXTINPUT:
+          for(const char* c = e.text.text; *c && in.textLen < 31; ++c) in.text[in.textLen++] = *c;
+          break;
         case SDL_KEYDOWN:
+          if(e.key.keysym.scancode == SDL_SCANCODE_BACKSPACE) in.backspace = true;
           if(!e.key.repeat){
             int k = mapKey(e.key.keysym.scancode);
             if(k>=0) in.pressed[k]=true;
@@ -54,15 +66,18 @@ public:
         default: break;
       }
     }
+    { int mx=0,my=0; SDL_GetMouseState(&mx,&my); if(!in.clicked){ in.mouseX=(float)mx; in.mouseY=(float)my; } }
     const Uint8* ks = SDL_GetKeyboardState(nullptr);
     for(int i=0;i<KEY_COUNT;i++) in.down[i] = false;
     auto set=[&](int kid, SDL_Scancode sc){ in.down[kid] = ks[sc] != 0; };
+    set(KEY_F, SDL_SCANCODE_F); set(KEY_M, SDL_SCANCODE_M); set(KEY_P, SDL_SCANCODE_P);
     set(KEY_W, SDL_SCANCODE_W); set(KEY_A, SDL_SCANCODE_A); set(KEY_S, SDL_SCANCODE_S); set(KEY_D, SDL_SCANCODE_D);
     set(KEY_SPACE, SDL_SCANCODE_SPACE); set(KEY_LSHIFT, SDL_SCANCODE_LSHIFT); set(KEY_LCTRL, SDL_SCANCODE_LCTRL);
     set(KEY_LALT, SDL_SCANCODE_LALT); set(KEY_E, SDL_SCANCODE_E); set(KEY_V, SDL_SCANCODE_V); set(KEY_B, SDL_SCANCODE_B); set(KEY_N, SDL_SCANCODE_N); set(KEY_1, SDL_SCANCODE_1); set(KEY_2, SDL_SCANCODE_2); set(KEY_3, SDL_SCANCODE_3); set(KEY_4, SDL_SCANCODE_4); set(KEY_ESC, SDL_SCANCODE_ESCAPE);
     set(KEY_TAB, SDL_SCANCODE_TAB); set(KEY_R, SDL_SCANCODE_R);
     set(KEY_UP, SDL_SCANCODE_UP); set(KEY_DOWN, SDL_SCANCODE_DOWN);
     set(KEY_LEFT, SDL_SCANCODE_LEFT); set(KEY_RIGHT, SDL_SCANCODE_RIGHT);
+    set(KEY_ENTER, SDL_SCANCODE_RETURN);
     set(KEY_F1, SDL_SCANCODE_F1); set(KEY_F2, SDL_SCANCODE_F2); set(KEY_F5, SDL_SCANCODE_F5); set(KEY_F12, SDL_SCANCODE_F12);
     in.winW = w_; in.winH = h_;
     return true;
@@ -72,6 +87,7 @@ public:
   void* glProc(const char* name) override { return (void*)SDL_GL_GetProcAddress(name); }
   void setTitle(const char* t) override { SDL_SetWindowTitle(win_, t); }
   void sleepMs(int ms) override { SDL_Delay(ms); }
+  void setMouseCapture(bool on) override { SDL_SetRelativeMouseMode(on ? SDL_TRUE : SDL_FALSE); SDL_ShowCursor(on ? SDL_DISABLE : SDL_ENABLE); }
   const char* name() const override { return "sdl2"; }
 
 private:
@@ -86,8 +102,12 @@ private:
       case SDL_SCANCODE_LCTRL: return KEY_LCTRL;
       case SDL_SCANCODE_LALT: return KEY_LALT;
       case SDL_SCANCODE_E: return KEY_E;
+      case SDL_SCANCODE_F: return KEY_F;
+      case SDL_SCANCODE_M: return KEY_M;
+      case SDL_SCANCODE_P: return KEY_P;
       case SDL_SCANCODE_V: return KEY_V;
       case SDL_SCANCODE_ESCAPE: return KEY_ESC;
+      case SDL_SCANCODE_RETURN: return KEY_ENTER;
       case SDL_SCANCODE_TAB: return KEY_TAB;
       case SDL_SCANCODE_F1: return KEY_F1;
       case SDL_SCANCODE_F2: return KEY_F2;

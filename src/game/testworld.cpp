@@ -92,4 +92,95 @@ void buildTestWorld(TestWorld& tw){
   box(22,0,-2, 23,3,-1, Vec3(0.62f,0.62f,0.66f));
 }
 
+
+// ---------------------------------------------------------------- lobby world
+// A courtyard for the social hub: a central stage, four spawn pads, planters to jump on, a
+// couple of ramps, a ring of pillars and a portal frame that marks where a match starts.
+// Same construction rules as the course: plain boxes, merged into one static mesh.
+void buildLobbyWorld(TestWorld& tw){
+  tw.world.clear();
+  tw.verts.clear();
+  tw.spawn = Vec3(0.0f, 0.05f, -8.0f);
+  tw.spawnYaw = 0.0f;
+
+  auto box=[&](float x0,float y0,float z0,float x1,float y1,float z1, Vec3 col, uint32_t surf=0){
+    AABB b{Vec3(x0,y0,z0), Vec3(x1,y1,z1)};
+    tw.world.addBox(b, surf, 0);
+    pushBox(tw.verts, b, col);
+  };
+  auto slab=[&](float x0,float z0,float x1,float z1,float y,Vec3 col){
+    pushQuad(tw.verts, Vec3(x0,y,z0), Vec3(x0,y,z1), Vec3(x1,y,z1), Vec3(x1,y,z0), col);
+  };
+
+  // floor, in a chequer so movement reads
+  {
+    AABB g{Vec3(-26,-1,-26), Vec3(26,0,26)};
+    tw.world.addBox(g, SURF_NONE, 0);
+    const float T = 4.0f;
+    for(int ix=0; ix<13; ++ix){
+      for(int iz=0; iz<13; ++iz){
+        float x0 = -26.0f + (float)ix*T, z0 = -26.0f + (float)iz*T;
+        float shade = ((ix+iz)&1) ? 1.0f : 0.84f;
+        slab(x0, z0, x0+T, z0+T, 0.0f, Vec3(0.30f*shade, 0.33f*shade, 0.38f*shade));
+      }
+    }
+  }
+
+  // central stage with two ramps
+  box(-6,0,-4, 6,0.6f,4, Vec3(0.42f,0.36f,0.52f));
+  box(-6,0.6f,-4, 6,0.72f,4, Vec3(0.52f,0.44f,0.62f));
+  box(-9,0,-6.5f, -6,0.6f,-1.5f, Vec3(0.38f,0.34f,0.46f));
+  box(6,0,-6.5f, 9,0.6f,-1.5f, Vec3(0.38f,0.34f,0.46f));
+  // stage edge lights, so the middle is obvious from anywhere
+  for(int i=0;i<4;++i){
+    float z = -3.0f + (float)i*2.0f;
+    box(-6.2f,0.72f,z, -5.8f,0.86f,z+0.4f, Vec3(0.95f,0.80f,0.30f));
+    box( 5.8f,0.72f,z,  6.2f,0.86f,z+0.4f, Vec3(0.95f,0.80f,0.30f));
+  }
+
+  // four spawn pads around the stage
+  const Vec3 padCol(0.24f,0.52f,0.62f);
+  const float pads[4][2] = {{-14.0f,-14.0f},{14.0f,-14.0f},{-14.0f,14.0f},{14.0f,14.0f}};
+  for(int i=0;i<4;++i){
+    float x = pads[i][0], z = pads[i][1];
+    box(x-2.2f,0,z-2.2f, x+2.2f,0.18f,z+2.2f, padCol);
+    box(x-2.6f,0,z-2.6f, x-2.2f,0.45f,z+2.6f, Vec3(0.30f,0.62f,0.72f));
+    box(x+2.2f,0,z-2.6f, x+2.6f,0.45f,z+2.6f, Vec3(0.30f,0.62f,0.72f));
+  }
+
+  // ring of pillars to climb and hide behind
+  for(int i=0;i<8;++i){
+    float a = (float)i * (PI/4.0f);
+    float x = std::sin(a) * 20.0f, z = std::cos(a) * 20.0f;
+    float h = (i % 2 == 0) ? 5.0f : 3.0f;
+    box(x-1.2f,0,z-1.2f, x+1.2f,h,z+1.2f, (i%2==0) ? Vec3(0.36f,0.40f,0.50f) : Vec3(0.42f,0.44f,0.52f), SURF_CLIMBABLE);
+    box(x-1.5f,0,z-1.5f, x+1.5f,0.35f,z+1.5f, Vec3(0.30f,0.34f,0.42f));
+  }
+
+  // planters: low boxes to hop between
+  for(int i=0;i<6;++i){
+    float x = -18.0f + (float)i * 7.0f;
+    box(x-1.6f,0,8.0f, x+1.6f,0.9f,11.0f, Vec3(0.30f,0.44f,0.30f));
+    box(x-1.9f,0,7.7f, x+1.9f,0.35f,11.3f, Vec3(0.36f,0.38f,0.34f));
+  }
+
+  // the portal frame: where the host starts a match
+  box(-3.0f,0,20.0f, -2.2f,5.0f,20.8f, Vec3(0.55f,0.30f,0.70f));
+  box( 2.2f,0,20.0f,  3.0f,5.0f,20.8f, Vec3(0.55f,0.30f,0.70f));
+  box(-3.0f,4.6f,20.0f, 3.0f,5.4f,20.8f, Vec3(0.65f,0.36f,0.82f));
+  box(-2.2f,0,20.0f, 2.2f,0.2f,20.8f, Vec3(0.70f,0.42f,0.88f));
+
+  // a low wall around the courtyard, with gaps so it does not feel like a box
+  for(int i=0;i<4;++i){
+    float a = (float)i * (PI*0.5f);
+    float cx = std::sin(a), cz = std::cos(a);
+    for(int j=-2;j<=2;++j){
+      if(j == 0) continue;                       // the gap you walk through
+      float ox = cx * 25.0f - cz * (float)j * 6.0f;
+      float oz = cz * 25.0f + cx * (float)j * 6.0f;
+      box(ox-3.0f,0,oz-0.5f, ox+3.0f,1.6f,oz+0.5f, Vec3(0.34f,0.36f,0.42f));
+    }
+  }
+}
+
 } // namespace tag

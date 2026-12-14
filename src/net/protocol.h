@@ -35,10 +35,11 @@ enum MsgType : uint8_t {
   MsgRound    = 7,
   MsgBye      = 8,
   MsgPing     = 9,
-  MsgPong     = 10
+  MsgPong     = 10,
+  MsgRoomState= 11,
+  MsgReady    = 12,
+  MsgStart    = 13
 };
-
-enum RejectReason : uint8_t { RejectFull = 1, RejectVersion = 2 };
 
 struct Writer {
   std::vector<unsigned char> buf;
@@ -166,6 +167,67 @@ inline bool readSnapshot(Reader& r, Snapshot& s){
   }
   return r.ok;
 }
+
+// A snapshot with this phase is a lobby snapshot: positions in the social hub, no match rules.
+constexpr uint8_t kPhaseLobby = 255;
+
+struct RoomPlayerWire {
+  uint8_t id = 0;
+  std::string name;
+  uint8_t flags = 0;   // bit0 host, bit1 ready, bit2 bot
+  uint8_t shirt = 0;
+};
+
+struct RoomState {
+  std::string name = "ROOM";
+  std::string code = "----";
+  uint8_t mode = 0;
+  uint8_t map = 0;
+  uint8_t maxPlayers = 10;
+  uint8_t flags = 0;   // bit0 private, bit1 starting
+  std::vector<RoomPlayerWire> players;
+};
+
+inline void writeRoomState(Writer& w, const RoomState& r){
+  writeHeader(w, MsgRoomState);
+  w.str(r.name, 20);
+  w.str(r.code, 12);
+  w.u8(r.mode);
+  w.u8(r.map);
+  w.u8(r.maxPlayers);
+  w.u8(r.flags);
+  int n = (int)r.players.size(); if(n > kMaxPlayers) n = kMaxPlayers;
+  w.u8((uint8_t)n);
+  for(int i=0;i<n;++i){
+    w.u8(r.players[(size_t)i].id);
+    w.str(r.players[(size_t)i].name, 14);
+    w.u8(r.players[(size_t)i].flags);
+    w.u8(r.players[(size_t)i].shirt);
+  }
+}
+
+inline bool readRoomState(Reader& r, RoomState& out){
+  out.name = r.str(20);
+  out.code = r.str(12);
+  out.mode = r.u8();
+  out.map = r.u8();
+  out.maxPlayers = r.u8();
+  out.flags = r.u8();
+  int n = (int)r.u8();
+  if(n > kMaxPlayers) return false;
+  out.players.clear();
+  for(int i=0;i<n;++i){
+    RoomPlayerWire p;
+    p.id = r.u8();
+    p.name = r.str(14);
+    p.flags = r.u8();
+    p.shirt = r.u8();
+    out.players.push_back(p);
+  }
+  return r.ok;
+}
+
+enum RejectReason : uint8_t { RejectFull = 1, RejectVersion = 2 };
 
 // shirt colours, shared so both ends paint a player the same
 inline Vec3 shirtForIndex(int idx){

@@ -11,6 +11,9 @@
 #include "game/testworld.h"
 #include "game/match.h"
 #include "net/net.h"
+#include "net/discovery.h"
+#include "game/lobby.h"
+#include "ui/menu.h"
 #include "game/render_helpers.h"
 #include "tests/selftest.h"
 
@@ -48,6 +51,12 @@ struct AppConfig {
   float netTestSeconds = 16.0f;
   bool netTestQuit = false;
   int  netBots = 2;
+  bool lobbyTest = false;
+  bool discover = false;
+  const char* joinCode = nullptr;
+  bool uiShot = false;          // render the menu and the lobby headlessly and quit
+  bool skipMenu = false;         // --match: straight into a match, the way the earlier builds started
+  const char* roomName = "MY ROOM";
 };
 
 static const float FIXED_DT = 1.0f / 120.0f;
@@ -55,8 +64,28 @@ static Platform* g_glPlatform = nullptr;
 static void* platformProc(const char* name){ return g_glPlatform ? g_glPlatform->glProc(name) : nullptr; }
 
 // ---------------------------------------------------------------- app state
+enum class Screen { MainMenu = 0, Lobby, Match };
+
 struct App {
   Platform* plat = nullptr;
+  Screen screen = Screen::MainMenu;
+  Menu menu;
+  int uiPanel = 0;               // 0 main, 1 browse, 2 settings, 3 credits
+  Lobby lobby;
+  TestWorld lobbyWorld;
+  Mesh lobbyMesh;
+  std::vector<Participant> lobbyPlayers;   // [0] is you, the rest are bots or remote humans
+  float menuTime = 0.0f;
+  float lobbyTime = 0.0f;
+  net::Discovery discovery;
+  std::vector<net::RoomBeacon> foundRooms;
+  std::string codeEntry;
+  bool codeEntryActive = false;
+  float scanStart = 0.0f;
+  bool lobbyDirty = false;
+  float matchEndTimer = 0.0f;
+  char toast[160] = "";
+  float toastTimer = 0.0f;
   net::NetServer server;
   net::NetClient client;
   net::NetMode netMode = net::NetMode::Offline;
@@ -303,8 +332,7 @@ static Mat4 translateRotY(Vec3 t, float yaw){
   return r;
 }
 
-static void ensureBodyFallback(App& app){
-  const auto& ps = app.match.participants();
+static void ensureBodyFallbackFor(App& app, const std::vector<Participant>& ps){
   if(app.bodyFallback.size() < ps.size()){
     app.bodyFallback.resize(ps.size());
     app.bodyFallbackColor.resize(ps.size(), Vec3(-1,-1,-1));
@@ -321,6 +349,8 @@ static void ensureBodyFallback(App& app){
     }
   }
 }
+
+static void ensureBodyFallback(App& app){ ensureBodyFallbackFor(app, app.match.participants()); }
 
 static void writeGlDiagnostics(App& app, const AppConfig& cfg){
   std::string dir = ".";
@@ -428,6 +458,177 @@ static void netLogStats(App& app, float now, const char* tag){
             (double)app.client.snapshotRate(), (double)app.client.bytesPerSec(), (double)app.client.rttMs(),
             (double)app.client.correctionAverage(), (double)app.client.correctionMax(), app.client.lastEvent());
   }
+}
+
+// ---------------------------------------------------------------- menus
+enum MenuAction {
+  ACT_NONE = 0,
+  ACT_PLAY = 1, ACT_QUICK = 2, ACT_BROWSE = 3, ACT_PRIVATE = 4,
+  ACT_CUSTOMIZE = 5, ACT_SETTINGS = 6, ACT_CREDITS = 7, ACT_EXIT = 8,
+  ACT_BACK = 9, ACT_REFRESH = 10, ACT_JOINCODE = 11, ACT_JOINNOW = 12,
+  ACT_SET_THIRD = 20, ACT_SET_INVX = 21, ACT_SET_INVY = 22, ACT_SET_SENS_UP = 23, ACT_SET_SENS_DOWN = 24,
+  ACT_SET_MAXP_UP = 25, ACT_SET_MAXP_DOWN = 26
+};
+
+static void buildMainMenu(Menu& m){
+  m.title = "TAG GAME";
+  m.subtitle = "parkour tag - pure C++17 and OpenGL 3.3";
+  m.items.clear();
+  m.items.push_back({"PLAY", "host a LAN room and walk into the lobby", true, ACT_PLAY});
+  m.items.push_back({"QUICK MATCH", "join the first room on this LAN", true, ACT_QUICK});
+  m.items.push_back({"BROWSE ROOMS", "LAN only", true, ACT_BROWSE});
+  m.items.push_back({"PRIVATE ROOM", "host, not advertised", true, ACT_PRIVATE});
+  m.items.push_back({"JOIN BY CODE", "type the host's code", true, ACT_JOINCODE});
+  m.items.push_back({"CUSTOMIZE", "cosmetics are a later phase", false, ACT_CUSTOMIZE});
+  m.items.push_back({"SETTINGS", "", true, ACT_SETTINGS});
+  m.items.push_back({"CREDITS", "", true, ACT_CREDITS});
+  m.items.push_back({"EXIT GAME", "", true, ACT_EXIT});
+  if(m.selected >= (int)m.items.size()) m.selected = 0;
+}
+
+static void buildSettingsMenu(Menu& m, const MovementSettings& cfg, int maxPlayers){
+  m.title = "SETTINGS";
+  m.subtitle = "written to movement.cfg as you change them";
+  m.items.clear();
+  m.items.push_back({std::string("CAMERA: ") + (cfg.thirdPerson ? "THIRD PERSON" : "FIRST PERSON"), "", true, ACT_SET_THIRD});
+  m.items.push_back({std::string("INVERT MOUSE X: ") + (cfg.invertMouseX ? "ON" : "OFF"), "", true, ACT_SET_INVX});
+  m.items.push_back({std::string("INVERT MOUSE Y: ") + (cfg.invertMouseY ? "ON" : "OFF"), "", true, ACT_SET_INVY});
+  char buf[64]; snprintf(buf, sizeof(buf), "MOUSE SENSITIVITY: %.4f", (double)cfg.mouseSensitivity);
+  m.items.push_back({buf, "", true, ACT_SET_SENS_UP});
+  snprintf(buf, sizeof(buf), "MAX PLAYERS: %d", maxPlayers);
+  m.items.push_back({buf, "10 by default, the design document's cap", true, ACT_SET_MAXP_UP});
+  m.items.push_back({"BACK", "", true, ACT_BACK});
+  if(m.selected >= (int)m.items.size()) m.selected = 0;
+}
+
+static void buildCreditsMenu(Menu& m){
+  m.title = "CREDITS";
+  m.subtitle = "made with no engine";
+  m.items.clear();
+  m.items.push_back({"TAG GAME - pure C++17, OpenGL 3.3, SDL2 on Linux, Win32 on Windows", "", false, ACT_NONE});
+  m.items.push_back({"Networking: ENet 1.3.18 (MIT), vendored under third_party/enet", "", false, ACT_NONE});
+  m.items.push_back({"Everything else - renderer, physics, movement, modes, bots, lobby - written for this project", "", false, ACT_NONE});
+  m.items.push_back({"BACK", "", true, ACT_BACK});
+  m.selected = 3;
+}
+
+// ---------------------------------------------------------------- lobby scene
+static void enterLobby(App& app, const char* roomName, bool privateRoom, int bots){
+  app.screen = Screen::Lobby;
+  app.lobby = Lobby();
+  app.lobby.inRoom = true;
+  app.lobby.hosting = true;
+  app.lobby.privateRoom = privateRoom;
+  app.lobby.roomName = roomName && *roomName ? roomName : "MY ROOM";
+  app.lobby.code = "LOCAL";
+  app.lobby.maxPlayers = 10;
+  app.lobby.players.clear();
+  LobbyPlayer me;
+  me.id = 0; me.name = "YOU"; me.isHost = true; me.ready = true;
+  app.lobby.players.push_back(me);
+  app.player.spawn(app.lobbyWorld.spawn);
+  app.cam.reset(app.player.eyePos(), app.lobbyWorld.spawnYaw);
+  app.lobbyPlayers.clear();
+  Participant local;
+  local.id = 0; local.isLocal = true; local.name = "YOU";
+  local.shirt = net::shirtForIndex(0);
+  local.move = app.player;
+  app.lobbyPlayers.push_back(local);
+  for(int i=0;i<bots;++i){
+    Participant b;
+    b.id = i+1; b.isBot = true; b.name = std::string("GUEST ") + (char)('A' + i);
+    b.shirt = net::shirtForIndex((i+1) % 8);
+    float a = (float)i * 2.1f;
+    b.spawn = Vec3(app.lobbyWorld.spawn.x + std::sin(a)*4.0f, app.lobbyWorld.spawn.y, app.lobbyWorld.spawn.z + std::cos(a)*4.0f);
+    b.move.spawn(b.spawn);
+    b.move.cfg = app.player.cfg;
+    app.lobbyPlayers.push_back(b);
+    LobbyPlayer lp;
+    lp.id = b.id; lp.name = b.name; lp.isBot = true; lp.ready = true; lp.shirt = (i+1) % 8;
+    app.lobby.players.push_back(lp);
+  }
+  logLine("[lobby] entered '%s' (%s), %d players, max %d", app.lobby.roomName.c_str(),
+          privateRoom ? "private" : "advertised", (int)app.lobby.players.size(), app.lobby.maxPlayers);
+}
+
+// Every human in the room needs a body in the host's scene, and a body that goes away when they
+// leave. This is the same replicated path the match uses, driven by the input they send.
+static void syncHostLobbyPlayers(App& app){
+  for(const auto& lp : app.lobby.players){
+    bool found = false;
+    for(const auto& p : app.lobbyPlayers) if(p.id == lp.id){ found = true; break; }
+    if(found) continue;
+    Participant p;
+    p.id = lp.id;
+    p.isRemote = !lp.isHost;
+    p.isBot = lp.isBot;
+    p.name = lp.name;
+    p.shirt = net::shirtForIndex(lp.shirt);
+    float a = (float)lp.id * 2.1f;
+    Vec3 spawn(app.lobbyWorld.spawn.x + std::sin(a)*4.0f, app.lobbyWorld.spawn.y, app.lobbyWorld.spawn.z + std::cos(a)*4.0f);
+    p.move.cfg = app.player.cfg;
+    p.move.spawn(spawn);
+    app.lobbyPlayers.push_back(p);
+    logLine("[lobby] %s now has a body in the hub (id %d)", p.name.c_str(), p.id);
+  }
+  for(size_t i=1;i<app.lobbyPlayers.size();){
+    bool still = false;
+    for(const auto& lp : app.lobby.players) if(lp.id == app.lobbyPlayers[i].id){ still = true; break; }
+    if(!still){ app.lobbyPlayers.erase(app.lobbyPlayers.begin() + (long)i); continue; }
+    ++i;
+  }
+}
+
+static void updateLobby(App& app, float dt, const InputState& in){
+  app.lobbyTime += dt;
+  // you walk around the hub exactly as you would in a match
+  app.player.step(in, app.lobbyWorld.world, dt);
+  if(Participant* me = app.lobbyPlayers.empty() ? nullptr : &app.lobbyPlayers[0]) me->move = app.player;
+  for(size_t i=1;i<app.lobbyPlayers.size();++i){
+    Participant& b = app.lobbyPlayers[i];
+    if(b.isRemote){
+      InputState ri;
+      if(app.server.lobbyInputFor(b.id, ri)){
+        ri.jumpPressed = ri.jumpHeld && !b.aiJump;      // edge from the previous held state
+        b.aiJump = ri.jumpHeld;
+        b.move.step(ri, app.lobbyWorld.world, dt);
+        b.aiYaw = ri.yaw;
+        b.walkPhase += b.move.tel.speedH * dt * 2.2f;
+      }
+      continue;
+    }
+    float t = app.lobbyTime + (float)i * 1.7f;
+    InputState bi;
+    Vec3 target(std::sin(t * 0.35f) * 12.0f, 0.0f, std::cos(t * 0.28f) * 12.0f);
+    Vec3 d = target - b.move.pos;
+    bi.yaw = std::atan2(d.x, d.z);
+    bi.forward = (d.len() > 2.0f) ? 1.0f : 0.0f;
+    bi.sprint = (d.len() > 9.0f);
+    bi.jumpHeld = (std::fmod(t, 4.3f) < 0.12f);
+    b.move.step(bi, app.lobbyWorld.world, dt);
+    b.walkPhase += b.move.tel.speedH * dt * 2.2f;
+  }
+}
+
+static void renderLobbyScene(App& app){
+  Renderer& r = app.renderer;
+  Mat4 id;
+  r.beginScene(app.cam.view(), app.cam.proj((float)r.width()/(float)(r.height()? r.height():1)),
+               app.cam.eye, Vec3(0.45f,0.82f,0.35f).norm(), Vec3(0.62f,0.70f,0.80f), 0.0022f);
+  r.drawMesh(app.lobbyMesh, id);
+  ensureBodyFallbackFor(app, app.lobbyPlayers);
+  std::vector<SceneVertex> body;
+  for(size_t i=0;i<app.lobbyPlayers.size();++i){
+    const Participant& p = app.lobbyPlayers[i];
+    float yaw = p.isLocal ? app.cam.yaw : p.aiYaw;
+    if(p.isBot){ yaw = p.move.tel.speedH > 0.1f ? std::atan2(p.move.vel.x, p.move.vel.z) : p.aiYaw; }
+    r.drawMesh(app.bodyFallback[i], translateRotY(p.move.pos, yaw));
+    body.clear();
+    buildPlayerBody(p.move, p.isLocal ? &app.hands : nullptr, yaw, p.walkPhase, p.shirt, body);
+    if(!p.isLocal) pushMarker(body, Vec3(p.move.pos.x, p.move.pos.y + p.move.height + 0.30f, p.move.pos.z), Vec3(0.55f,0.85f,0.70f), 1.0f);
+    r.drawDynamicTris(body, id);
+  }
+  r.endScene();
 }
 
 static void renderFrame(App& app, const std::vector<SceneVertex>& arms){
@@ -613,6 +814,7 @@ struct DemoRunner {
     app.cam.shoulderKick = app.player.cfg.shoulderKick;
     app.cam.shoulderLift = app.player.cfg.shoulderLift;
     app.cam.bodyHideRadius = app.player.cfg.bodyHideRadius;
+    app.cam.sensitivity = app.player.cfg.mouseSensitivity;
     bool prevJump = false;
     auto shot=[&](const char* name){
       std::vector<SceneVertex> arms;
@@ -1020,6 +1222,520 @@ static int runNetTest(App& app, AppConfig& cfg){
   return 0;
 }
 
+// ---------------------------------------------------------------- UI screens
+static void applyMenuAction(App& app, AppConfig& cfg, int act){
+  switch(act){
+    case ACT_PLAY:     enterLobby(app, cfg.roomName, false, 3); break;
+    case ACT_PRIVATE:  enterLobby(app, cfg.roomName, true, 3); break;
+    case ACT_QUICK: {
+      // no service exists to ask, so quick match asks the LAN: scan, and if a room answers, join
+      // it. If nothing answers, host a room and say so, rather than pretending a match was found.
+      app.discovery.beginScan(app.menuTime);
+      app.discovery.pollBrowser(app.menuTime);
+      const auto& rooms = app.discovery.rooms();
+      if(!rooms.empty()){
+        app.netMode = net::NetMode::Client;
+        enterLobby(app, rooms[0].name.c_str(), false, 0);
+        app.lobby.players.clear();
+        app.client.connectTo(rooms[0].address.c_str(), (uint16_t)rooms[0].port, cfg.netName);
+        app.screen = Screen::Lobby;
+        app.plat->setMouseCapture(false);
+        snprintf(app.toast, sizeof(app.toast), "quick match: joining %s at %s:%d", rooms[0].name.c_str(), rooms[0].address.c_str(), rooms[0].port);
+        app.toastTimer = 4.0f;
+      } else {
+        snprintf(app.toast, sizeof(app.toast), "no rooms answered on the LAN - hosting one instead");
+        app.toastTimer = 4.0f;
+        enterLobby(app, cfg.roomName, false, 3);
+        app.netMode = net::NetMode::Host;
+        app.myId = 0;
+        app.server.start((uint16_t)cfg.netPort, app.lobby.maxPlayers);
+        app.discovery.startBeacon(cfg.netPort, app.lobby.roomName, app.lobby.code, false);
+        app.discovery.updateBeacon(app.lobby);
+      }
+      break;
+    }
+    case ACT_JOINCODE:
+      app.codeEntryActive = true;
+      app.codeEntry.clear();
+      app.menu.title = "JOIN BY CODE";
+      app.menu.subtitle = "type the 12 character code from the host, then ENTER";
+      app.menu.items.clear();
+      app.menu.items.push_back({"CODE:", "shown in the host's room panel", false, ACT_NONE});
+      app.menu.items.push_back({"JOIN", "", true, ACT_JOINNOW});
+      app.menu.items.push_back({"BACK", "", true, ACT_BACK});
+      app.menu.selected = 1;
+      app.uiPanel = 4;
+      break;
+    case ACT_JOINNOW: {
+      std::string addr; int port = 0;
+      if(net::decodeRoomCode(app.codeEntry, addr, port)){
+        app.netMode = net::NetMode::Client;
+        enterLobby(app, cfg.roomName, false, 0);
+        app.lobby.players.clear();
+        app.client.connectTo(addr.c_str(), (uint16_t)port, cfg.netName);
+        app.screen = Screen::Lobby;
+        app.plat->setMouseCapture(false);
+        snprintf(app.toast, sizeof(app.toast), "joining %s:%d", addr.c_str(), port);
+        app.toastTimer = 4.0f;
+        app.codeEntryActive = false;
+      } else {
+        snprintf(app.toast, sizeof(app.toast), "that code is not valid");
+        app.toastTimer = 3.0f;
+      }
+      break;
+    }
+    case ACT_BROWSE:
+      app.uiPanel = 1;
+      app.discovery.beginScan(app.menuTime);
+      app.scanStart = app.menuTime;
+      app.menu.title = "BROWSE ROOMS";
+      app.menu.subtitle = "LAN only - no matchmaking service exists in this build";
+      app.menu.items.clear();
+      app.menu.items.push_back({"no rooms found on this LAN yet", "", false, ACT_NONE});
+      app.menu.items.push_back({"REFRESH", "listens for LAN room beacons", true, ACT_REFRESH});
+      app.menu.items.push_back({"BACK", "", true, ACT_BACK});
+      app.menu.selected = 1;
+      break;
+    case ACT_SETTINGS: buildSettingsMenu(app.menu, app.player.cfg, app.lobby.maxPlayers); app.uiPanel = 2; break;
+    case ACT_CREDITS:  buildCreditsMenu(app.menu); app.uiPanel = 3; break;
+    case ACT_EXIT:     if(app.plat) app.plat->shutdown(); exit(0);
+    case ACT_BACK:     buildMainMenu(app.menu); app.uiPanel = 0; break;
+    case ACT_REFRESH:
+      app.discovery.beginScan(app.menuTime);
+      app.foundRooms.clear();
+      snprintf(app.toast, sizeof(app.toast), "scanning the LAN on UDP %d", net::kDiscoveryPort);
+      app.toastTimer = 2.0f;
+      break;
+    case ACT_SET_THIRD:
+      app.player.cfg.thirdPerson = !app.player.cfg.thirdPerson;
+      app.player.cfg.saveToFile(cfg.cfgPath);
+      buildSettingsMenu(app.menu, app.player.cfg, app.lobby.maxPlayers);
+      break;
+    case ACT_SET_INVX:
+      app.player.cfg.invertMouseX = !app.player.cfg.invertMouseX;
+      app.player.cfg.saveToFile(cfg.cfgPath);
+      buildSettingsMenu(app.menu, app.player.cfg, app.lobby.maxPlayers);
+      break;
+    case ACT_SET_INVY:
+      app.player.cfg.invertMouseY = !app.player.cfg.invertMouseY;
+      app.player.cfg.saveToFile(cfg.cfgPath);
+      buildSettingsMenu(app.menu, app.player.cfg, app.lobby.maxPlayers);
+      break;
+    case ACT_SET_SENS_UP:
+      app.player.cfg.mouseSensitivity *= 1.25f;
+      app.player.cfg.saveToFile(cfg.cfgPath);
+      buildSettingsMenu(app.menu, app.player.cfg, app.lobby.maxPlayers);
+      break;
+    case ACT_SET_SENS_DOWN:
+      app.player.cfg.mouseSensitivity /= 1.25f;
+      app.player.cfg.saveToFile(cfg.cfgPath);
+      buildSettingsMenu(app.menu, app.player.cfg, app.lobby.maxPlayers);
+      break;
+    case ACT_SET_MAXP_UP:
+      app.lobby.maxPlayers = app.lobby.maxPlayers >= net::kMaxPlayers ? 2 : app.lobby.maxPlayers + 1;
+      buildSettingsMenu(app.menu, app.player.cfg, app.lobby.maxPlayers);
+      break;
+    case ACT_SET_MAXP_DOWN:
+      app.lobby.maxPlayers = app.lobby.maxPlayers <= 2 ? net::kMaxPlayers : app.lobby.maxPlayers - 1;
+      buildSettingsMenu(app.menu, app.player.cfg, app.lobby.maxPlayers);
+      break;
+    default: break;
+  }
+}
+
+// ---------------------------------------------------------------- networked lobby
+static void applyRoomState(App& app, const net::RoomState& rs){
+  app.lobby.roomName = rs.name;
+  app.lobby.code = rs.code;
+  app.lobby.modeIndex = (int)rs.mode;
+  app.lobby.mapIndex = (int)rs.map;
+  app.lobby.maxPlayers = (int)rs.maxPlayers;
+  app.lobby.privateRoom = (rs.flags & 1) != 0;
+  app.lobby.starting = (rs.flags & 2) != 0;
+  app.lobby.players.clear();
+  for(const auto& p : rs.players){
+    LobbyPlayer lp;
+    lp.id = (int)p.id;
+    lp.name = p.name;
+    lp.ready = (p.flags & 2) != 0;
+    lp.isHost = (p.flags & 1) != 0;
+    lp.isBot = (p.flags & 4) != 0;
+    lp.shirt = (int)p.shirt;
+    app.lobby.players.push_back(lp);
+  }
+}
+
+// Rebuild the client's copy of the hub from the newest lobby snapshot: its own player from local
+// prediction, everyone else interpolated 100 ms behind.
+static void lobbyMirrorFromSnapshot(App& app, float dt){
+  const net::Snapshot& s = app.client.latest();
+  if(s.phase != net::kPhaseLobby) return;
+  std::vector<Participant> out;
+  Participant me;
+  me.id = app.client.myId();
+  me.isLocal = true;
+  me.name = "YOU";
+  me.shirt = net::shirtForIndex(0);
+  me.move = app.player;
+  for(const auto& sp : s.players){
+    if((int)sp.id == app.client.myId()){ me.shirt = net::shirtForIndex((int)sp.shirt); me.name = sp.name; }
+  }
+  out.push_back(me);
+  for(const auto& sp : s.players){
+    if((int)sp.id == app.client.myId()) continue;
+    Participant p;
+    p.id = (int)sp.id;
+    p.isBot = (sp.flags & 4) != 0;
+    p.name = sp.name;
+    p.shirt = net::shirtForIndex((int)sp.shirt);
+    Vec3 pos = sp.pos; float yaw = sp.yaw;
+    app.client.sampleRemote((int)sp.id, pos, yaw);
+    p.move.spawn(pos);
+    p.move.pos = pos;
+    p.aiYaw = yaw;
+    float phase = 0.0f, prevSpeed = 0.0f;
+    Vec3 prev = pos; bool had = false;
+    for(auto& e : app.netPrevPos) if(e.first == (int)sp.id){ prev = e.second; had = true; break; }
+    if(had && dt > 1e-5f) prevSpeed = (pos - prev).len() / dt;
+    for(auto& e : app.netPhase) if(e.first == (int)sp.id){ phase = e.second; break; }
+    phase += prevSpeed * dt * 2.2f;
+    bool stored = false;
+    for(auto& e : app.netPhase) if(e.first == (int)sp.id){ e.second = phase; stored = true; break; }
+    if(!stored) app.netPhase.push_back(std::make_pair((int)sp.id, phase));
+    bool storedPos = false;
+    for(auto& e : app.netPrevPos) if(e.first == (int)sp.id){ e.second = pos; storedPos = true; break; }
+    if(!storedPos) app.netPrevPos.push_back(std::make_pair((int)sp.id, pos));
+    p.walkPhase = phase;
+    out.push_back(p);
+  }
+  app.lobbyPlayers = out;
+}
+
+// The host starts the match from the roster it already has, keeping each player's id.
+static void startMatchFromLobby(App& app, AppConfig& cfg){
+  int mode = app.lobby.modeIndex;
+  app.match.setup(app.tw.world, mode, cfg.netBots, app.tw.spawn, app.tw.spawnYaw);
+  for(const auto& lp : app.lobby.players){
+    if(lp.isBot || lp.isHost) continue;
+    app.match.addRemotePlayerWithId(lp.id, lp.name, lp.shirt);
+  }
+  app.player.spawn(app.tw.spawn);
+  app.cam.reset(app.player.eyePos(), app.tw.spawnYaw);
+  app.screen = Screen::Match;
+  app.lastPhase = app.match.phase();
+  app.lastTagCount = 0;
+  app.matchEndTimer = 0.0f;
+  logLine("[lobby] match starting: mode %s, %d players, %d bots", modeNameForLobbyIndex(mode),
+          app.match.playerCount(), cfg.netBots);
+}
+
+static void startClientMatch(App& app, int mode, int map){
+  (void)map;
+  app.match.resetMirror();
+  app.match.setDisplayMode(mode);
+  app.screen = Screen::Match;
+  app.player.spawn(app.tw.spawn);
+  app.cam.reset(app.player.eyePos(), app.tw.spawnYaw);
+  app.matchEndTimer = 0.0f;
+  logLine("[lobby] host started the match, joining as id %d", app.client.myId());
+}
+
+static void renderMenuScreen(App& app){
+  Renderer& r = app.renderer;
+  float aspect = (float)r.width()/(float)(r.height()? r.height():1);
+  // the lobby itself is the backdrop, so the menu is never a flat wall of text
+  float t = app.menuTime;
+  Vec3 eye(std::sin(t*0.10f)*17.0f, 5.5f, std::cos(t*0.10f)*17.0f);
+  Mat4 view = Mat4::lookAt(eye, Vec3(0,1.6f,0), Vec3(0,1,0));
+  Mat4 proj = Mat4::perspective(rad(58.0f), aspect, 0.05f, 200.0f);
+  Mat4 id;
+  r.beginScene(view, proj, eye, Vec3(0.45f,0.82f,0.35f).norm(), Vec3(0.60f,0.68f,0.78f), 0.0020f);
+  r.drawMesh(app.lobbyMesh, id);
+  r.endScene();
+
+  float s = r.hudScale();
+  r.beginHud();
+  float W = (float)r.width(), H = (float)r.height();
+  r.drawRect(0, 0, W, H, Vec3(0.03f,0.04f,0.06f), 0.55f);
+  float x0 = 70.0f*s, y0 = 96.0f*s;
+  r.drawRect(x0-22.0f*s, y0-52.0f*s, 520.0f*s, (float)app.menu.items.size()*app.menu.itemH*s + 96.0f*s, Vec3(0.05f,0.06f,0.09f), 0.80f);
+  r.drawText(x0, y0 - 44.0f*s, s*2.2f, Vec3(0.60f,0.92f,0.75f), 1.0f, app.menu.title.c_str());
+  r.drawText(x0, y0 - 20.0f*s, s*0.95f, Vec3(0.62f,0.68f,0.76f), 1.0f, app.menu.subtitle.c_str());
+
+  for(size_t i=0;i<app.menu.items.size();++i){
+    const MenuItem& it = app.menu.items[i];
+    float y = y0 + (float)i * app.menu.itemH * s;
+    bool sel = ((int)i == app.menu.selected);
+    if(sel) r.drawRect(x0 - 10.0f*s, y - 5.0f*s, 470.0f*s, app.menu.itemH*s - 6.0f*s, Vec3(0.14f,0.22f,0.30f), 0.85f);
+    Vec3 col = it.enabled ? (sel ? Vec3(0.95f,0.98f,1.0f) : Vec3(0.78f,0.83f,0.90f)) : Vec3(0.42f,0.45f,0.50f);
+    r.drawText(x0, y, s*1.15f, col, 1.0f, it.label.c_str());
+    if(!it.note.empty()){
+      r.drawText(x0 + 300.0f*s, y + 1.0f*s, s*0.85f, it.enabled ? Vec3(0.55f,0.62f,0.70f) : Vec3(0.50f,0.42f,0.42f), 1.0f, it.note.c_str());
+    }
+  }
+  r.drawText(x0, H - 30.0f*s, s*0.95f, Vec3(0.62f,0.66f,0.72f), 1.0f,
+             "MOUSE OR ARROWS TO CHOOSE   ENTER TO PICK   ESC TO LEAVE A ROOM");
+  if(app.toastTimer > 0.0f){
+    r.drawText(x0, H - 52.0f*s, s*1.0f, Vec3(0.95f,0.80f,0.40f), 1.0f, app.toast);
+  }
+  r.endHud();
+}
+
+static void renderLobbyScreen(App& app){
+  Renderer& r = app.renderer;
+  renderLobbyScene(app);
+  float s = r.hudScale();
+  float W = (float)r.width(), H = (float)r.height();
+  r.beginHud();
+  // room panel
+  r.drawRect(12.0f*s, 10.0f*s, 360.0f*s, 96.0f*s, Vec3(0.04f,0.05f,0.07f), 0.72f);
+  char buf[220];
+  snprintf(buf, sizeof(buf), "ROOM  %s", app.lobby.roomName.c_str());
+  r.drawText(20.0f*s, 18.0f*s, s*1.15f, Vec3(0.60f,0.92f,0.75f), 1.0f, buf);
+  snprintf(buf, sizeof(buf), "CODE  %s   %s   %d/%d", app.lobby.code.c_str(),
+           app.lobby.privateRoom ? "PRIVATE" : "LAN", (int)app.lobby.players.size(), app.lobby.maxPlayers);
+  r.drawText(20.0f*s, 36.0f*s, s*0.95f, Vec3(0.80f,0.85f,0.92f), 1.0f, buf);
+  snprintf(buf, sizeof(buf), "MODE  %s", modeNameForLobbyIndex(app.lobby.modeIndex));
+  r.drawText(20.0f*s, 52.0f*s, s*0.95f, Vec3(0.80f,0.85f,0.92f), 1.0f, buf);
+  snprintf(buf, sizeof(buf), "MAP   %s", mapNameForLobbyIndex(app.lobby.mapIndex));
+  r.drawText(20.0f*s, 68.0f*s, s*0.95f, Vec3(0.80f,0.85f,0.92f), 1.0f, buf);
+
+  // player list
+  float px = W - 330.0f*s;
+  r.drawRect(px - 12.0f*s, 10.0f*s, 330.0f*s, 30.0f*s + (float)app.lobby.players.size()*15.0f*s, Vec3(0.04f,0.05f,0.07f), 0.72f);
+  r.drawText(px, 18.0f*s, s*1.05f, Vec3(0.60f,0.92f,0.75f), 1.0f, "PLAYERS");
+  for(size_t i=0;i<app.lobby.players.size();++i){
+    const LobbyPlayer& p = app.lobby.players[i];
+    snprintf(buf, sizeof(buf), "%-12s %s%s", p.name.c_str(), p.isHost ? "HOST " : "", p.isBot ? "BOT" : (p.ready ? "READY" : "NOT READY"));
+    Vec3 c = p.isHost ? Vec3(1.0f,0.85f,0.35f) : (p.ready ? Vec3(0.70f,0.92f,0.75f) : Vec3(0.85f,0.70f,0.70f));
+    r.drawText(px, 34.0f*s + (float)i*15.0f*s, s*0.95f, c, 1.0f, buf);
+  }
+  r.drawText(20.0f*s, H - 30.0f*s, s*0.95f, Vec3(0.62f,0.66f,0.72f), 1.0f,
+             "WASD WALK   SPACE JUMP   M MODE   P MAP   R READY   F START   ESC LEAVE");
+  if(app.toastTimer > 0.0f) r.drawText(20.0f*s, H - 52.0f*s, s*1.0f, Vec3(0.95f,0.80f,0.40f), 1.0f, app.toast);
+  r.endHud();
+}
+
+// Render the menu and the lobby headlessly, so the UI can be looked at without a desk.
+static int runUiShot(App& app, AppConfig& cfg){
+  auto shot = [&](const char* name){
+    char p[512]; snprintf(p, sizeof(p), "%s/%s.ppm", cfg.shotDir ? cfg.shotDir : ".", name);
+    if(app.renderer.screenshot(p)) logLine("[ui] screenshot %s", p);
+  };
+  app.menuTime = 1.2f;
+  renderMenuScreen(app);
+  shot("menu-main");
+  // settings and credits, because they are real panels and should be looked at too
+  buildSettingsMenu(app.menu, app.player.cfg, app.lobby.maxPlayers);
+  app.uiPanel = 2;
+  renderMenuScreen(app);
+  shot("menu-settings");
+  buildCreditsMenu(app.menu);
+  app.uiPanel = 3;
+  renderMenuScreen(app);
+  shot("menu-credits");
+  buildMainMenu(app.menu);
+  app.uiPanel = 0;
+  // the lobby, with a few guests walking around
+  enterLobby(app, cfg.roomName, false, 3);
+  app.lobby.modeIndex = 1;
+  InputState in; in.yaw = app.cam.yaw;
+  for(int i=0;i<240;++i){
+    app.lobbyTime += FIXED_DT;
+    updateLobby(app, FIXED_DT, in);
+    app.cam.update(FIXED_DT, app.player, app.lobbyWorld.world);
+    app.hands.update(FIXED_DT, app.player, app.cam, app.lobbyWorld.world, in, i*0.05f);
+  }
+  renderLobbyScreen(app);
+  shot("lobby-room");
+  writeGlDiagnostics(app, cfg);
+  app.renderer.shutdown();
+  app.plat->shutdown();
+  return 0;
+}
+
+static void returnToLobby(App& app, AppConfig& cfg);
+
+// ---------------------------------------------------------------- scripted lobby test
+// Two processes, same script shape as the phase 5 test: both sit in the hub, the host starts a
+// match with the mode it picked, both land in it, the round finishes and both come back.
+static int runLobbyTest(App& app, AppConfig& cfg){
+  const bool host = (app.netMode == net::NetMode::Host);
+  const char* prefix = host ? "host" : "client";
+  int shot = 0;
+  auto capture = [&](const char* name){
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s-%02d-%s.ppm", cfg.shotDir ? cfg.shotDir : ".", prefix, ++shot, name);
+    if(app.renderer.screenshot(path)) logLine("[lobbytest] screenshot %s", path);
+    else logLine("[lobbytest] screenshot FAILED %s", path);
+  };
+  float nextStats = 0.0f;
+  bool shotStart = false, shotTogether = false, shotStarted = false, shotResult = false, shotBack = false;
+  bool startRequested = false;
+  float joinAt = -1.0f;
+  int phase = 0;                 // 0 lobby, 1 match
+  float matchClock = 0.0f;
+  int lastTags = 0;
+  std::vector<SceneVertex> arms;
+
+  for(float t = 0.0f; t < cfg.netTestSeconds; t += FIXED_DT){
+    app.netClock = t;
+    InputState in;
+    // walk around the hub so both sides see movement, then stand still for the tag
+    bool wander = (t > 0.8f && t < 2.6f);
+    if(wander){
+      float a = t * 1.1f;
+      app.cam.yaw = a;
+      in.forward = 1.0f;
+      in.sprint = false;
+      in.yaw = app.cam.yaw;
+    } else {
+      in.yaw = app.cam.yaw;
+    }
+
+    if(phase == 0){
+      if(host){
+        app.server.pollLobby(app.lobby, t);
+        app.discovery.updateBeacon(app.lobby);
+        app.discovery.pollBeacon(t);
+        syncHostLobbyPlayers(app);
+        if(app.lobby.playerCount() > 1 && joinAt < 0.0f) joinAt = t;
+        if(!startRequested && t > 3.0f && app.lobby.playerCount() > 1 && joinAt > 0.0f && (t - joinAt) > 3.0f){
+          app.lobby.modeIndex = 1;                     // infection, chosen in the room
+          app.lobby.mapIndex = 0;
+          app.server.broadcastRoomState(app.lobby);
+          app.server.broadcastStart(app.lobby.modeIndex, app.lobby.mapIndex);
+          logLine("[lobbytest] host starts the match: mode %s, %d players in the room",
+                  modeNameForLobbyIndex(app.lobby.modeIndex), app.lobby.playerCount());
+          startRequested = true;
+          startMatchFromLobby(app, cfg);
+          phase = 1; matchClock = 0.0f;
+          continue;
+        }
+        updateLobby(app, FIXED_DT, in);
+        if(t >= app.nextSnapshotAt){ app.server.broadcastLobbySnapshot(app.lobbyPlayers, t); app.nextSnapshotAt = t + net::kSnapshotInterval; }
+      } else {
+        app.client.poll(t);
+        net::RoomState rs;
+        if(app.client.takeRoomState(rs)) applyRoomState(app, rs);
+        if(app.client.state() == net::NetClient::Connected && app.client.hasSnapshot()){
+          lobbyMirrorFromSnapshot(app, FIXED_DT);
+          app.player.step(in, app.lobbyWorld.world, FIXED_DT);
+          app.client.sendInput(in, t);
+        } else {
+          app.player.step(in, app.lobbyWorld.world, FIXED_DT);
+        }
+        if(t > 1.6f && !startRequested){ app.client.sendReady(true); startRequested = true; logLine("[lobbytest] client is ready"); }
+        int sm = 0, smap = 0;
+        if(app.client.takeStart(sm, smap)){
+          logLine("[lobbytest] client got the start: mode %d map %d", sm, smap);
+          startClientMatch(app, sm, smap);
+          phase = 1; matchClock = 0.0f;
+          continue;
+        }
+      }
+      app.cam.update(FIXED_DT, app.player, app.lobbyWorld.world);
+      app.hands.update(FIXED_DT, app.player, app.cam, app.lobbyWorld.world, in, t*8.0f);
+      renderLobbyScreen(app);
+      if(!shotStart && t > 0.8f){ capture("lobby"); shotStart = true; }
+      bool togetherNow = host ? (app.lobby.playerCount() > 1)
+                              : (app.lobby.players.size() > 1 && app.lobbyPlayers.size() > 1);
+      if(!shotTogether && togetherNow && t > 1.2f){
+        capture("lobby-together");
+        shotTogether = true;
+        logLine("[lobbytest] both sides in the hub: %d players in the room, %d bodies in the scene",
+                (int)app.lobby.players.size(), (int)app.lobbyPlayers.size());
+      }
+      if(host && t > 2.5f){
+        logLine("[lobbytest] host room: %d/%d players, mode %s, all_ready %d",
+                app.lobby.playerCount(), app.lobby.maxPlayers, modeNameForLobbyIndex(app.lobby.modeIndex), app.lobby.allReady() ? 1 : 0);
+      }
+    } else {
+      matchClock += FIXED_DT;
+      if(host){
+        app.server.poll(app.match, t);
+        app.match.update(FIXED_DT, in);
+        if(Participant* lp = app.match.local()) app.player = lp->move;
+        if(app.match.tagCount() != lastTags){
+          lastTags = app.match.tagCount();
+          app.server.broadcastTag(app.match.lastTagFrom(), app.match.lastTagTo(), app.match.lastTagDistance());
+        }
+        if(app.match.phase() != app.lastPhase){
+          app.lastPhase = app.match.phase();
+          if(app.match.phase() == RoundPhase::Results) app.server.broadcastRound(app.match.results(), app.match.phase());
+        }
+        if(t >= app.nextSnapshotAt){ app.server.broadcastSnapshot(app.match, t); app.nextSnapshotAt = t + net::kSnapshotInterval; }
+        if(matchClock > 6.0f && app.match.phase() == RoundPhase::Playing) app.match.forceEndRound();
+      } else {
+        app.client.poll(t);
+        if(app.client.state() == net::NetClient::Connected && app.client.hasSnapshot() && app.client.latest().phase != net::kPhaseLobby){
+          netMirrorFromSnapshot(app, FIXED_DT);
+          netPredictLocal(app, in, FIXED_DT);
+          app.client.sendInput(in, t);
+        }
+        net::RoundReport rep;
+        if(app.client.takeRound(rep)){
+          MatchResults r; r.winner = rep.winner; r.duration = rep.duration; r.tagCount = (int)rep.tagCount; r.lines = rep.lines;
+          app.match.setDisplayResults(r);
+          logLine("[lobbytest] client saw the result: %s", rep.winner.c_str());
+        }
+      }
+      app.cam.update(FIXED_DT, app.player, app.tw.world);
+      app.hands.update(FIXED_DT, app.player, app.cam, app.tw.world, in, t*8.0f);
+      std::vector<SceneVertex> ar; drawArms(app, ar); renderFrame(app, ar);
+      if(!shotStarted && matchClock > 1.0f){ capture("match-start"); shotStarted = true; }
+      if(!shotResult && app.match.phase() == RoundPhase::Results){ capture("match-result"); shotResult = true; }
+      // both sides go back to the room when the result has been read
+      if(matchClock > 11.0f){
+        returnToLobby(app, cfg);
+        phase = 0;
+        logLine("[lobbytest] back in the room");
+      }
+    }
+    if(t >= nextStats){
+      if(host) logLine("[lobbytest] t=%.0f phase %d room %d players, %d snapshots sent", (double)t, phase, app.lobby.playerCount(), app.server.snapshotsSent());
+      else logLine("[lobbytest] t=%.0f phase %d state %s snaps %d rate %.1f/s", (double)t, phase, app.client.statusText(), app.client.snapshotsReceived(), (double)app.client.snapshotRate());
+      nextStats = t + 1.0f;
+    }
+  }
+  if(host){
+    logLine("[lobbytest] host summary: joins %d leaves %d rejects %d", app.server.joins(), app.server.leaves(), app.server.rejects());
+    app.server.broadcastBye("host closing");
+    app.server.stop();
+  } else {
+    app.client.stop();
+  }
+  writeGlDiagnostics(app, cfg);
+  app.renderer.shutdown();
+  app.plat->shutdown();
+  return 0;
+}
+
+static void returnToLobby(App& app, AppConfig& cfg){
+  app.screen = Screen::Lobby;
+  app.lobby.starting = false;
+  app.matchEndTimer = 0.0f;
+  app.player.spawn(app.lobbyWorld.spawn);
+  app.cam.reset(app.player.eyePos(), app.lobbyWorld.spawnYaw);
+  if(app.netMode == net::NetMode::Host){
+    for(auto& p : app.lobby.players) if(!p.isHost) p.ready = false;
+    app.server.broadcastRoomState(app.lobby);
+    // put everyone back on their feet in the hub
+    for(size_t i=0;i<app.lobbyPlayers.size();++i){
+      Vec3 p = Vec3(app.lobbyWorld.spawn.x + std::sin((float)i*2.1f)*4.0f, app.lobbyWorld.spawn.y,
+                    app.lobbyWorld.spawn.z + std::cos((float)i*2.1f)*4.0f);
+      app.lobbyPlayers[i].move.spawn(p);
+      app.lobbyPlayers[i].move.pos = p;
+    }
+    app.player = app.lobbyPlayers[0].move;
+    app.nextSnapshotAt = 0.0f;
+    logLine("[lobby] back in the room after the match");
+  } else {
+    logLine("[lobby] back in the room after the match");
+  }
+  (void)cfg;
+}
+
 static int runInteractive(App& app, AppConfig& cfg){
   app.plat = createPlatform();
   if(!app.plat->init("TAG GAME - movement test (phase 2)", cfg.width, cfg.height, cfg.fullscreen)){
@@ -1037,6 +1753,11 @@ static int runInteractive(App& app, AppConfig& cfg){
 
   buildTestWorld(app.tw);
   app.worldMesh = app.renderer.createMesh(app.tw.verts);
+  buildLobbyWorld(app.lobbyWorld);
+  app.lobbyMesh = app.renderer.createMesh(app.lobbyWorld.verts);
+  buildMainMenu(app.menu);
+  app.screen = cfg.skipMenu ? Screen::Match : Screen::MainMenu;
+  app.plat->setMouseCapture(app.screen == Screen::Match);
   if(!app.player.cfg.loadFromFile(cfg.cfgPath)) app.player.cfg.saveToFile(cfg.cfgPath);  // write the defaults out once so every value is tunable from the file
   app.player.spawn(app.tw.spawn);
   app.cam.reset(app.player.eyePos(), app.tw.spawnYaw);
@@ -1143,6 +1864,98 @@ static int runInteractive(App& app, AppConfig& cfg){
     logLine("[net] interactive %s on port %d", app.netMode == net::NetMode::Host ? "host" : "client", cfg.netPort);
   }
 
+  if(cfg.uiShot) return runUiShot(app, cfg);
+
+  if(cfg.discover){
+    // headless LAN scan: the same Discovery the browse menu uses, with the result in the log
+    net::Discovery d;
+    d.beginScan(0.0f);
+    for(int i=0;i<300 && d.scanning();++i){
+      d.pollBrowser((float)i * 0.01f);
+      app.plat->sleepMs(10);
+    }
+    logLine("[discover] scanned %d probe targets, found %d room(s)", d.scannedCount(), (int)d.rooms().size());
+    for(const auto& r : d.rooms()){
+      logLine("[discover] ROOM '%s' at %s:%d  %d/%d  mode %s  code %s", r.name.c_str(), r.address.c_str(),
+              r.port, r.players, r.maxPlayers, modeNameForLobbyIndex(r.mode), r.code.c_str());
+    }
+    d.stopBrowser();
+    app.renderer.shutdown(); app.plat->shutdown();
+    return 0;
+  }
+
+  if(cfg.joinCode){
+    std::string addr; int port = 0;
+    if(!net::decodeRoomCode(cfg.joinCode, addr, port)){
+      logLine("[code] '%s' is not a valid room code", cfg.joinCode);
+      app.renderer.shutdown(); app.plat->shutdown(); return 6;
+    }
+    static char addrBuf[64];
+    snprintf(addrBuf, sizeof(addrBuf), "%s", addr.c_str());
+    logLine("[code] '%s' decodes to %s:%d", cfg.joinCode, addrBuf, port);
+    cfg.netJoin = true;
+    cfg.netAddr = addrBuf;
+    cfg.netPort = port;
+  }
+
+  if(cfg.lobbyTest){
+    if(cfg.netJoin){ app.netMode = net::NetMode::Client; }
+    else { app.netMode = net::NetMode::Host; }
+    enterLobby(app, cfg.roomName, false, 0);
+    app.screen = Screen::Lobby;
+    if(app.netMode == net::NetMode::Host){
+      app.lobby.players.clear();
+      LobbyPlayer me; me.id = 0; me.name = "HOST"; me.isHost = true; me.ready = true; me.shirt = 0;
+      app.lobby.players.push_back(me);
+      app.lobbyPlayers.resize(1);
+      app.lobbyPlayers[0].name = "HOST";
+      app.myId = 0;
+      app.lobby.code = net::encodeRoomCode((127u<<24)|1u, (uint16_t)cfg.netPort);
+      app.server.start((uint16_t)cfg.netPort, app.lobby.maxPlayers);
+      app.server.broadcastRoomState(app.lobby);
+      app.discovery.startBeacon(cfg.netPort, app.lobby.roomName, app.lobby.code, app.lobby.privateRoom);
+      app.discovery.updateBeacon(app.lobby);
+      logLine("[lobby] hosting '%s' on UDP %d, code %s", app.lobby.roomName.c_str(), cfg.netPort, app.lobby.code.c_str());
+    } else {
+      app.lobby.players.clear();
+      app.client.connectTo(cfg.netAddr, (uint16_t)cfg.netPort, cfg.netName);
+      app.myId = -1;
+    }
+    app.plat->setMouseCapture(false);
+    return runLobbyTest(app, cfg);
+  }
+
+  if(cfg.netHost || cfg.netJoin){
+    app.netMode = cfg.netHost ? net::NetMode::Host : net::NetMode::Client;
+    enterLobby(app, cfg.roomName, false, cfg.netBots);
+    app.screen = Screen::Lobby;
+    app.lobbyTime = 0.0f;
+    if(app.netMode == net::NetMode::Host){
+      app.lobby.code = net::encodeRoomCode((127u<<24)|1u, (uint16_t)cfg.netPort);
+      app.lobby.players.clear();
+      LobbyPlayer me; me.id = 0; me.name = "HOST"; me.isHost = true; me.ready = true; me.shirt = 0;
+      app.lobby.players.push_back(me);
+      app.lobbyPlayers[0].name = "HOST";
+      app.myId = 0;
+      if(!app.server.start((uint16_t)cfg.netPort, app.lobby.maxPlayers)){
+        logLine("[lobby] FATAL: could not host on UDP %d", cfg.netPort);
+        app.renderer.shutdown(); app.plat->shutdown(); return 5;
+      }
+      app.server.broadcastRoomState(app.lobby);
+      app.discovery.startBeacon(cfg.netPort, app.lobby.roomName, app.lobby.code, app.lobby.privateRoom);
+      app.discovery.updateBeacon(app.lobby);
+      logLine("[lobby] hosting '%s' on UDP %d, room %d/%d, code %s", app.lobby.roomName.c_str(), cfg.netPort,
+              (int)app.lobby.players.size(), app.lobby.maxPlayers, app.lobby.code.c_str());
+    } else {
+      app.client.connectTo(cfg.netAddr, (uint16_t)cfg.netPort, cfg.netName);
+      app.myId = -1;
+      app.lobby.players.clear();
+      logLine("[lobby] joining %s:%d as %s", cfg.netAddr, cfg.netPort, cfg.netName);
+    }
+    app.plat->setMouseCapture(false);
+    app.lastPhase = RoundPhase::Idle;
+  }
+
   if(cfg.demo){
     app.chaseCam = true;      // demo screenshots use a chase view so the player capsule is visible
     DemoRunner demo{app, cfg.shotDir};
@@ -1155,6 +1968,7 @@ static int runInteractive(App& app, AppConfig& cfg){
   }
 
   double last = app.plat->now();
+  double lastUi = last;
   double accum = 0.0;
   RawInput raw;
   bool prevJump=false, prevCrouch=false, prevInteract=false;
@@ -1163,6 +1977,151 @@ static int runInteractive(App& app, AppConfig& cfg){
   while(true){
     if(!app.plat->pump(raw)) break;
     if(raw.resized) app.renderer.setViewport(raw.winW, raw.winH);
+    // ---- menus and the lobby own the frame until a match starts ----
+    if(app.screen != Screen::Match){
+      double nowUi = app.plat->now();
+      double dtUi = nowUi - lastUi; lastUi = nowUi;
+      if(dtUi > 0.1) dtUi = 0.1;
+      app.menuTime += (float)dtUi;
+      if(app.toastTimer > 0.0f) app.toastTimer -= (float)dtUi;
+      float hs = app.renderer.hudScale();
+      int hover = app.menu.hitTest(raw.mouseX, raw.mouseY, 70.0f*hs, 96.0f*hs);
+      if(raw.pressed[KEY_ESC]){
+        if(app.screen == Screen::Lobby){
+          app.screen = Screen::MainMenu;
+          app.lobby.inRoom = false;
+          buildMainMenu(app.menu);
+          app.uiPanel = 0;
+          logLine("[lobby] left the room");
+        } else if(app.uiPanel != 0){
+          buildMainMenu(app.menu);
+          app.uiPanel = 0;
+        }
+      }
+      if(app.screen == Screen::MainMenu){
+        if(app.uiPanel == 1){
+          app.discovery.pollBrowser(app.menuTime);
+          const auto& rooms = app.discovery.rooms();
+          if((int)rooms.size() != (int)app.foundRooms.size()){
+            app.foundRooms = rooms;
+            app.menu.items.clear();
+            for(size_t i=0;i<rooms.size();++i){
+              char line[160];
+              snprintf(line, sizeof(line), "%s  %s:%d  %d/%d  %s", rooms[i].name.c_str(), rooms[i].address.c_str(),
+                       rooms[i].port, rooms[i].players, rooms[i].maxPlayers, modeNameForLobbyIndex(rooms[i].mode));
+              // the code shown here is built from the address this scan actually reached, so it
+              // is the code that works from this machine, not the host's own loopback code
+              std::string roomCode = net::encodeRoomCode(net::ipFromString(rooms[i].address), (uint16_t)rooms[i].port);
+              app.menu.items.push_back({line, roomCode, true, 1000 + (int)i});
+            }
+            if(rooms.empty()) app.menu.items.push_back({"no rooms found on this LAN yet", "LAN only", false, ACT_NONE});
+            app.menu.items.push_back({"RESCAN", "broadcasts on UDP 7778", true, ACT_REFRESH});
+            app.menu.items.push_back({"BACK", "", true, ACT_BACK});
+            app.menu.selected = 0;
+          }
+        }
+        if(app.uiPanel == 4 && app.codeEntryActive){
+          for(int i=0;i<raw.textLen;++i){
+            char c = raw.text[i];
+            if(c == ' ' || c == '\n' || c == '\r') continue;
+            if(app.codeEntry.size() < 12) app.codeEntry.push_back(c);
+          }
+          if(raw.backspace && !app.codeEntry.empty()) app.codeEntry.pop_back();
+          char line[64];
+          snprintf(line, sizeof(line), "CODE: %-12s", app.codeEntry.c_str());
+          app.menu.items[0].label = line;
+        }
+        if(raw.pressed[KEY_DOWN]) app.menu.move(1);
+        if(raw.pressed[KEY_UP]) app.menu.move(-1);
+        if(hover >= 0 && hover < (int)app.menu.items.size() && app.menu.items[(size_t)hover].enabled) app.menu.selected = hover;
+        bool pick = raw.pressed[KEY_ENTER] || (raw.clicked && hover >= 0);
+        if(pick){
+          int act = 0;
+          if(hover >= 0 && hover < (int)app.menu.items.size() && app.menu.items[(size_t)hover].enabled) act = app.menu.items[(size_t)hover].action;
+          else act = app.menu.activate();
+          if(act) applyMenuAction(app, cfg, act);
+        }
+        renderMenuScreen(app);
+      } else {
+        InputState lin;
+        lin.yaw = app.cam.yaw;
+        lin.forward = (raw.down[KEY_W]?1.0f:0.0f) - (raw.down[KEY_S]?1.0f:0.0f);
+        lin.strafe  = (raw.down[KEY_D]?1.0f:0.0f) - (raw.down[KEY_A]?1.0f:0.0f);
+        lin.sprint = raw.down[KEY_LSHIFT];
+        lin.jumpHeld = raw.down[KEY_SPACE];
+        lin.crouchHeld = raw.down[KEY_LCTRL];
+        if(raw.focus) app.cam.addMouse(raw.mouseDX, raw.mouseDY);
+
+        if(app.netMode == net::NetMode::Host){
+          app.server.pollLobby(app.lobby, (float)nowUi);
+          app.discovery.updateBeacon(app.lobby);
+          app.discovery.pollBeacon((float)nowUi);
+          syncHostLobbyPlayers(app);
+          updateLobby(app, (float)dtUi, lin);
+          if(nowUi >= app.nextSnapshotAt){
+            app.server.broadcastLobbySnapshot(app.lobbyPlayers, (float)nowUi);
+            app.nextSnapshotAt = (float)nowUi + net::kSnapshotInterval;
+          }
+          if(raw.pressed[KEY_M]){
+            app.lobby.modeIndex = (app.lobby.modeIndex + 1) % 4;
+            app.server.broadcastRoomState(app.lobby);
+          }
+          if(raw.pressed[KEY_P]){
+            app.lobby.mapIndex = (app.lobby.mapIndex + 1) % mapCount();
+            app.server.broadcastRoomState(app.lobby);
+          }
+          if(raw.pressed[KEY_F]){
+            if(app.lobby.allReady() || app.lobby.playerCount() <= 1){
+              app.server.broadcastStart(app.lobby.modeIndex, app.lobby.mapIndex);
+              startMatchFromLobby(app, cfg);
+            } else {
+              snprintf(app.toast, sizeof(app.toast), "everyone has to be ready first");
+              app.toastTimer = 3.0f;
+            }
+          }
+        } else if(app.netMode == net::NetMode::Client){
+          app.client.poll((float)nowUi);
+          net::RoomState rs;
+          if(app.client.takeRoomState(rs)) applyRoomState(app, rs);
+          if(app.client.state() == net::NetClient::Connected && app.client.hasSnapshot()){
+            lobbyMirrorFromSnapshot(app, (float)dtUi);
+            app.player.step(lin, app.lobbyWorld.world, (float)dtUi);
+            app.client.sendInput(lin, (float)nowUi);
+          } else {
+            app.player.step(lin, app.lobbyWorld.world, (float)dtUi);
+          }
+          int sm = 0, smap = 0;
+          if(app.client.takeStart(sm, smap)) startClientMatch(app, sm, smap);
+          if(raw.pressed[KEY_R]){
+            bool mine = false;
+            for(const auto& p : app.lobby.players) if(p.id == app.client.myId()) mine = p.ready;
+            app.client.sendReady(!mine);
+          }
+          if(raw.pressed[KEY_M] || raw.pressed[KEY_P] || raw.pressed[KEY_F]){
+            snprintf(app.toast, sizeof(app.toast), "only the host changes the mode, map or start");
+            app.toastTimer = 2.5f;
+          }
+        } else {
+          if(raw.pressed[KEY_M]) app.lobby.modeIndex = (app.lobby.modeIndex + 1) % 4;
+          if(raw.pressed[KEY_P]) app.lobby.mapIndex = (app.lobby.mapIndex + 1) % mapCount();
+          if(raw.pressed[KEY_R]){ for(auto& p : app.lobby.players) if(!p.isHost) p.ready = !p.ready; }
+          if(raw.pressed[KEY_F]){
+            if(app.lobby.allReady() || app.lobby.playerCount() <= 1) startMatchFromLobby(app, cfg);
+            else { snprintf(app.toast, sizeof(app.toast), "everyone has to be ready first"); app.toastTimer = 3.0f; }
+          }
+          updateLobby(app, (float)dtUi, lin);
+        }
+        if(app.screen != Screen::Lobby){    // the host may have started a match this frame
+          app.plat->swap();
+          continue;
+        }
+        app.cam.update((float)dtUi, app.player, app.lobbyWorld.world);
+        app.hands.update((float)dtUi, app.player, app.cam, app.lobbyWorld.world, lin, (float)nowUi*8.0);
+        renderLobbyScreen(app);
+      }
+      app.plat->swap();
+      continue;
+    }
     if(raw.pressed[KEY_ESC]) break;
     if(raw.pressed[KEY_R]){ app.player.spawn(app.tw.spawn); app.cam.reset(app.player.eyePos(), app.tw.spawnYaw); }
     if(raw.pressed[KEY_F1]) app.showDebug = !app.showDebug;
@@ -1252,6 +2211,16 @@ static int runInteractive(App& app, AppConfig& cfg){
       }
     }
 
+    // a networked match hands everyone back to the lobby when the result has been read
+    if(app.netMode != net::NetMode::Offline){
+      if(app.match.phase() == RoundPhase::Results){
+        app.matchEndTimer += (float)frameTime;
+        if(app.matchEndTimer > 6.0f){ returnToLobby(app, cfg); continue; }
+      } else {
+        app.matchEndTimer = 0.0f;
+      }
+    }
+
     // the camera and the hands read the local player's controller
     if(Participant* lp = app.match.local()) app.player = lp->move;
     app.cam.update((float)frameTime, app.player, app.tw.world);
@@ -1308,6 +2277,11 @@ int runApp(int argc, char** argv){
     else if(!strcmp(argv[i],"--nettest-seconds") && i+1<argc) cfg.netTestSeconds = (float)atof(argv[++i]);
     else if(!strcmp(argv[i],"--nettest-quit")) cfg.netTestQuit = true;
     else if(!strcmp(argv[i],"--netbots") && i+1<argc) cfg.netBots = atoi(argv[++i]);
+    else if(!strcmp(argv[i],"--uishot")) cfg.uiShot = true;
+    else if(!strcmp(argv[i],"--lobbytest")) cfg.lobbyTest = true;
+    else if(!strcmp(argv[i],"--discover")) cfg.discover = true;
+    else if(!strcmp(argv[i],"--code") && i+1<argc) cfg.joinCode = argv[++i];
+    else if(!strcmp(argv[i],"--match")) cfg.skipMenu = true;
   }
   logInit(cfg.logPath);
   logLine("TAG GAME build %s %s", __DATE__, __TIME__);

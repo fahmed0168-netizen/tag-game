@@ -163,6 +163,7 @@ public:
   // client sends, and every rule in phase 4 (tag radius, cooldowns, mode rules) applies to them
   // unchanged. That is what makes the tag authority server-side without a second copy of it.
   int addRemotePlayer(const std::string& name, int shirtIndex);
+  int addRemotePlayerWithId(int id, const std::string& name, int shirtIndex);
   void removeRemotePlayer(int id);
   void setRemoteInput(int id, const InputState& in);
   Participant* findParticipant(int id);

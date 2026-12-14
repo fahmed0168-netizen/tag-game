@@ -10,8 +10,23 @@
 #include "../player/hands.h"
 #include "../player/body.h"
 #include "../net/net.h"
+#include "../net/discovery.h"
 #include <cmath>
 #include <cstdio>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <ctime>
+#endif
+
+static void sleepMs(int ms){
+#ifdef _WIN32
+  Sleep((DWORD)ms);
+#else
+  struct timespec ts; ts.tv_sec = ms/1000; ts.tv_nsec = (long)(ms%1000)*1000000L;
+  nanosleep(&ts, nullptr);
+#endif
+}
 #include <cstdlib>
 #include <cstdarg>
 #include <functional>
@@ -848,8 +863,7 @@ int runSelfTests(const char* reportPath){
       if(cli.state() == net::NetClient::Connected && cli.myId() >= 0) welcomed = true;
       snapshotsSeen = cli.snapshotsReceived();
       if(welcomed && snapshotsSeen > 8) break;
-      struct timespec ts { 0, 2 * 1000 * 1000 };
-      nanosleep(&ts, nullptr);
+      sleepMs(2);
     }
     h.check("net: host listens and a client joins over loopback", listening && connecting && welcomed && cli.myId() >= 0,
             "listening %d, connect %d, joined %d, id %d", listening ? 1 : 0, connecting ? 1 : 0, welcomed ? 1 : 0, cli.myId());
@@ -874,27 +888,41 @@ int runSelfTests(const char* reportPath){
     for(int i=0;i<300 && !firstJoined;++i){
       t2 += 0.01f; small.poll(m2, t2); c1.poll(t2);
       firstJoined = (c1.state() == net::NetClient::Connected);
-      struct timespec ts { 0, 2 * 1000 * 1000 }; nanosleep(&ts, nullptr);
+      sleepMs(2);
     }
     c2.connectTo("127.0.0.1", 7800, "TWO");
     bool refused = false;
     for(int i=0;i<400 && !refused;++i){
       t2 += 0.01f; small.poll(m2, t2); c1.poll(t2); c2.poll(t2);
       refused = (c2.state() == net::NetClient::Failed);
-      struct timespec ts { 0, 2 * 1000 * 1000 }; nanosleep(&ts, nullptr);
+      sleepMs(2);
     }
     h.check("net: a full session refuses a second client", smallListening && firstJoined && refused,
             "listening %d, first joined %d, second refused %d (%s)", smallListening ? 1 : 0, firstJoined ? 1 : 0, refused ? 1 : 0, c2.statusText());
     c1.stop(); c2.stop(); small.stop();
 
-    // 7. leaving is noticed by the host
+    // 7. a room code carries a real address, and a corrupted one is refused
+    {
+      std::string code = net::encodeRoomCode((192u<<24)|(168u<<16)|(1u<<8)|42u, 7777);
+      std::string addr; int port = 0;
+      bool decoded = net::decodeRoomCode(code, addr, port);
+      h.check("net: a room code decodes to the host's address", decoded && addr == "192.168.1.42" && port == 7777,
+              "code %s -> %s:%d", code.c_str(), addr.c_str(), port);
+      std::string bad = code;
+      bad[3] = (bad[3] == 'A') ? 'B' : 'A';
+      std::string addr2; int port2 = 0;
+      h.check("net: a mistyped room code is refused", !net::decodeRoomCode(bad, addr2, port2),
+              "corrupted code %s decoded %d", bad.c_str(), net::decodeRoomCode(bad, addr2, port2) ? 1 : 0);
+    }
+
+    // 8. leaving is noticed by the host
     cli.stop();
     bool sawLeave = false;
     for(int i=0;i<300 && !sawLeave;++i){
       t += 0.01f;
       srv.poll(hostMatch, t);
       sawLeave = (srv.playerCount() == 0);
-      struct timespec ts { 0, 2 * 1000 * 1000 }; nanosleep(&ts, nullptr);
+      sleepMs(2);
     }
     h.check("net: the host notices a client leaving", sawLeave, "humans now %d, leaves %d", srv.playerCount(), srv.leaves());
     srv.stop();
