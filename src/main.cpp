@@ -9,6 +9,7 @@
 #include "player/hands.h"
 #include "player/body.h"
 #include "game/testworld.h"
+#include "game/match.h"
 #include "game/render_helpers.h"
 #include "tests/selftest.h"
 
@@ -30,6 +31,8 @@ struct AppConfig {
   const char* shotDir = nullptr;
   const char* logPath = "tag-game-log.txt";
   const char* cfgPath = "movement.cfg";
+  int modeIndex = 0;
+  int botCount = 5;
 };
 
 static const float FIXED_DT = 1.0f / 120.0f;
@@ -45,6 +48,7 @@ struct App {
   MovementController player;
   CameraController cam;
   HandController hands;
+  RoundManager match;
   bool showDebug = true;
   bool showHelp = true;
   bool chaseCam = false;
@@ -89,8 +93,27 @@ static void drawHud(App& app){
   r.drawRect(x-8*s, y-6*s, 470*s, 150*s, Vec3(0.04f,0.05f,0.07f), 0.55f);
 
   Vec3 white(0.92f,0.95f,0.98f), dim(0.62f,0.68f,0.75f), accent(0.55f,0.85f,0.70f);
-  r.drawText(x, y, s*1.2f, accent, 1.0f, "TAG GAME - PHASE 2 MOVEMENT TEST");
-  y += lineH*1.6f;
+  RoundManager& m = app.match;
+  const char* modeName = m.mode() ? m.mode()->name() : "-";
+  Participant* me = m.local();
+  snprintf(buf, sizeof(buf), "YOU %-11s  TAGS %d  TAGGED %d  PLAYERS %d", me ? playerStateName(me->state) : "-",
+           me ? me->tagsMade : 0, me ? me->timesTagged : 0, (int)m.participants().size());
+  r.drawText(x, y, s, white, 1.0f, buf); y += lineH*1.35f;
+  char tb[96]; snprintf(tb, sizeof(tb), "MODE %s   TIME LEFT %5.1f", modeName, (double)m.timeLeft());
+  r.drawText(x, y, s, accent, 1.0f, tb); y += lineH;
+  std::string st = m.mode() ? m.mode()->statusText(m.participants()) : std::string();
+  snprintf(buf, sizeof(buf), "%s", st.c_str());
+  r.drawText(x, y, s, Vec3(1.0f,0.85f,0.45f), 1.0f, buf); y += lineH;
+  if(m.phase() == RoundPhase::Countdown){
+    r.drawText(x, y, s, accent, 1.0f, "GET READY"); y += lineH;
+  } else if(m.phase() == RoundPhase::Results){
+    snprintf(buf, sizeof(buf), "%s", m.results().winner.c_str());
+    r.drawText(x, y, s, Vec3(1.0f,0.95f,0.55f), 1.0f, buf); y += lineH;
+    snprintf(buf, sizeof(buf), "DURATION %.1fs   TAGS %d", (double)m.results().duration, m.results().tagCount);
+    r.drawText(x, y, s, white, 1.0f, buf); y += lineH;
+    for(const std::string& l : m.results().lines){ r.drawText(x, y, s*0.95f, white, 1.0f, l.c_str()); y += lineH*0.95f; }
+  } else { y += lineH; }
+  y += lineH*0.4f;
 
   snprintf(buf, sizeof(buf), "STATE %-9s  SPEED %4.2f m/s  HEIGHT %4.2f m", moveStateName(p.state), (double)p.tel.speed, (double)p.height);
   r.drawText(x, y, s, white, 1.0f, buf); y += lineH;
@@ -126,6 +149,9 @@ static void drawHud(App& app){
     r.drawText(x, y + lineH*1.4f, s*0.9f, Vec3(0.55f,0.58f,0.62f), 1.0f, buf);
   }
 
+  snprintf(buf, sizeof(buf), "1 CLASSIC  2 INFECTION  3 FREEZE  4 LAST STANDING   B +BOT  N -BOT  R RESTART  V CAMERA");
+  r.drawText(x, (float)r.height() - 16.0f*s, s*0.9f, Vec3(0.75f,0.78f,0.82f), 1.0f, buf);
+
   // crosshair
   float cx = r.width()*0.5f, cy = r.height()*0.5f;
   r.drawRect(cx-1.0f, cy-7.0f, 2.0f, 14.0f, Vec3(1,1,1), 0.75f);
@@ -160,10 +186,19 @@ static void renderFrame(App& app, const std::vector<SceneVertex>& arms){
   Mat4 id;
   r.drawMesh(app.worldMesh, id);
   if(!app.chaseCam) r.drawDynamicTris(arms, id);
-  if(app.cam.mode == CameraMode::ThirdPerson && app.cam.boomActual > 1.15f){
+  {
     std::vector<SceneVertex> body;
-    buildPlayerBody(app.player, app.hands, app.cam.yaw, app.walkPhase, body);
-    r.drawDynamicTris(body, id);
+    for(const Participant& p : app.match.participants()){
+      if(!p.active()) continue;
+      bool isLocal = p.isLocal;
+      if(isLocal && app.cam.mode == CameraMode::FirstPerson) continue;      // your own body in first person is the arms
+      if(isLocal && app.cam.boomActual <= 1.15f) continue;                  // camera too close to your own chest
+      const HandController* hc = isLocal ? &app.hands : nullptr;
+      float yaw = isLocal ? app.cam.yaw : p.aiYaw;
+      body.clear();
+      buildPlayerBody(p.move, hc, yaw, p.walkPhase, p.shirt, body);
+      r.drawDynamicTris(body, id);
+    }
   }
   if(app.showDebug){
     std::vector<SceneVertex> dbg;
@@ -330,6 +365,52 @@ struct DemoRunner {
     app.showDebug = dbg;
   }
 
+  void runModeShots(){
+    bool chase = app.chaseCam;
+    bool dbg = app.showDebug;
+    app.chaseCam = false;
+    app.showDebug = false;
+    const char* names[4] = {"classic-tag", "infection", "freeze-tag", "last-standing"};
+    for(int mode=0; mode<4; ++mode){
+      app.match.setup(app.tw.world, mode, 5, app.tw.spawn, app.tw.spawnYaw);
+      {   // make a bot the chaser so the round shows real chasing, not an idle tagger
+        auto& ps = app.match.participants();
+        for(auto& p : ps){ p.isTagger = false; p.infected = false; p.state = PlayerState::NotTagged; }
+        if(ps.size() > 1){ ps[1].isTagger = true; ps[1].infected = true; ps[1].state = PlayerState::Tagged; }
+      }
+      app.cam.reset(app.tw.spawn, app.tw.spawnYaw);
+      app.cam.mode = CameraMode::ThirdPerson;      // third person shows the bots and the player
+      InputState in; in.yaw = 0.0f;
+      int shotAt = 0;
+      for(int i=0;i<(int)(20.0f*120.0f);i++){
+        float t = i/120.0f;
+        in.forward = (t > 1.5f && t < 4.0f) ? 1.0f : 0.0f;
+        in.strafe  = 0.0f;
+        in.sprint  = false;
+        app.match.update(FIXED_DT, in);
+        if(Participant* lp = app.match.local()) app.player = lp->move;
+        app.cam.update(FIXED_DT, app.player, app.tw.world);
+        app.hands.update(FIXED_DT, app.player, app.cam, app.tw.world, in, t*8.0f);
+        bool tagMoment = app.match.lastTagAge() < 0.10f;
+        if((shotAt == 0 && t > 6.5f) || (shotAt == 1 && (tagMoment || t > 13.0f))){
+          std::vector<SceneVertex> arms;
+          drawArms(app, arms);
+          renderFrame(app, arms);
+          char name[96];
+          snprintf(name, sizeof(name), "%s-%d", names[mode], shotAt+1);
+          capture(name);
+          logLine("[demo] mode '%s': t %.1f phase %d, tags %d, state %s, pos %.1f %.1f", names[mode], (double)t, (int)app.match.phase(),
+                  app.match.tagCount(), app.match.local() ? playerStateName(app.match.local()->state) : "-",
+                  (double)app.player.pos.x, (double)app.player.pos.z);
+          ++shotAt;
+        }
+      }
+    }
+    app.cam.mode = CameraMode::FirstPerson;
+    app.chaseCam = chase;
+    app.showDebug = dbg;
+  }
+
   void runAll(){
     // 1. acceleration + friction on flat ground
     run("walk-accel", Vec3(0,0.05f,-6), 0.0f, 2.2f, [](float t, InputState& in){
@@ -393,6 +474,9 @@ struct DemoRunner {
 
     // 12. third person camera, and the boom against a wall
     runThirdPersonTest();
+
+    // 13. each game mode in play with bots
+    runModeShots();
   }
 };
 
@@ -418,6 +502,9 @@ static int runInteractive(App& app, AppConfig& cfg){
   app.player.spawn(app.tw.spawn);
   app.cam.reset(app.player.eyePos(), app.tw.spawnYaw);
   app.cam.mode = app.player.cfg.thirdPerson ? CameraMode::ThirdPerson : CameraMode::FirstPerson;
+  app.match.setup(app.tw.world, cfg.modeIndex, cfg.botCount, app.tw.spawn, app.tw.spawnYaw);
+  if(Participant* lp = app.match.local()) app.player = lp->move;
+  logLine("[app] match: %s, %d players", app.match.mode() ? app.match.mode()->name() : "?", (int)app.match.participants().size());
   logLine("[app] world: %d colliders, %d triangles", app.tw.world.count(), app.worldMesh.count/3);
   logLine("[app] GL %s | %s", app.renderer.glVersion(), app.renderer.glRenderer());
 
@@ -443,6 +530,13 @@ static int runInteractive(App& app, AppConfig& cfg){
     if(raw.pressed[KEY_ESC]) break;
     if(raw.pressed[KEY_R]){ app.player.spawn(app.tw.spawn); app.cam.reset(app.player.eyePos(), app.tw.spawnYaw); }
     if(raw.pressed[KEY_F1]) app.showDebug = !app.showDebug;
+    if(raw.pressed[KEY_1]) app.match.startRound(0);
+    if(raw.pressed[KEY_2]) app.match.startRound(1);
+    if(raw.pressed[KEY_3]) app.match.startRound(2);
+    if(raw.pressed[KEY_4]) app.match.startRound(3);
+    if(raw.pressed[KEY_B]) app.match.addBot();
+    if(raw.pressed[KEY_N]) app.match.removeBot();
+    if(raw.pressed[KEY_R]) app.match.restart();
     if(raw.pressed[KEY_V]){
       app.cam.mode = (app.cam.mode == CameraMode::ThirdPerson) ? CameraMode::FirstPerson : CameraMode::ThirdPerson;
       app.player.cfg.thirdPerson = (app.cam.mode == CameraMode::ThirdPerson);
@@ -484,9 +578,11 @@ static int runInteractive(App& app, AppConfig& cfg){
 
     int steps = 0;
     while(accum >= FIXED_DT && steps < 12){
-      app.player.step(in, app.tw.world, FIXED_DT);
+      app.match.update(FIXED_DT, in);
       accum -= FIXED_DT; steps++;
     }
+    // the camera and the hands read the local player's controller
+    if(Participant* lp = app.match.local()) app.player = lp->move;
     app.cam.update((float)frameTime, app.player, app.tw.world);
     app.hands.update((float)frameTime, app.player, app.cam, app.tw.world, in, (float)(now*8.0));
     app.hands.applyPropulsion(app.player, in, (float)frameTime);
@@ -535,6 +631,8 @@ int runApp(int argc, char** argv){
     else if(!strcmp(argv[i],"--log") && i+1<argc) cfg.logPath = argv[++i];
     else if(!strcmp(argv[i],"--cfg") && i+1<argc) cfg.cfgPath = argv[++i];
     else if(!strcmp(argv[i],"--seconds") && i+1<argc) cfg.duration = (float)atof(argv[++i]);
+    else if(!strcmp(argv[i],"--mode") && i+1<argc) cfg.modeIndex = atoi(argv[++i]);
+    else if(!strcmp(argv[i],"--bots") && i+1<argc) cfg.botCount = atoi(argv[++i]);
   }
   logInit(cfg.logPath);
   logLine("TAG GAME build %s %s", __DATE__, __TIME__);

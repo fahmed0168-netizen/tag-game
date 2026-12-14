@@ -4,6 +4,7 @@
 #include "../core/log.h"
 #include "../core/math.h"
 #include "../game/testworld.h"
+#include "../game/match.h"
 #include "../player/movement.h"
 #include "../player/camera.h"
 #include "../player/hands.h"
@@ -595,6 +596,157 @@ int runSelfTests(const char* reportPath){
     h.check("feel: detection windows are generous", wallMs > 40.0f && vaultMs > 40.0f && ledgeMs > 80.0f,
             "wall %.0f ms (+%.0f ms wall coyote), vault %.0f ms, ledge %.0f ms at %.2f m/s",
             (double)wallMs, (double)(h.mv.cfg.wallCoyoteTime*1000.0f), (double)vaultMs, (double)ledgeMs, (double)sprint);
+  }
+
+  // ================================================= 12. tag rules
+  h.section("TAG RULES");
+  {
+    TagManager tm;
+    TagContext c;
+    c.fromId = 1; c.toId = 2; c.distance = 1.0f; c.now = 10.0f;
+    c.fromIsTagger = true; c.fromActive = true; c.toTaggable = true;
+    h.check("tag: a valid tag is accepted", tm.validate(c).accepted, "%s", tm.validate(c).reason);
+
+    TagContext self = c; self.toId = 1;
+    h.check("tag: self tag is rejected", !tm.validate(self).accepted, "%s", tm.validate(self).reason);
+
+    TagContext tooFar = c; tooFar.distance = 5.0f;
+    h.check("tag: out of range is rejected", !tm.validate(tooFar).accepted, "%s", tm.validate(tooFar).reason);
+
+    TagContext notTagger = c; notTagger.fromIsTagger = false;
+    h.check("tag: only the tagger may tag", !tm.validate(notTagger).accepted, "%s", tm.validate(notTagger).reason);
+
+    TagContext badTarget = c; badTarget.toTaggable = false;
+    h.check("tag: an invalid target is rejected", !tm.validate(badTarget).accepted, "%s", tm.validate(badTarget).reason);
+
+    TagContext inactive = c; inactive.fromActive = false;
+    h.check("tag: an inactive tagger is rejected", !tm.validate(inactive).accepted, "%s", tm.validate(inactive).reason);
+
+    tm.commit(1, 2, 10.0f);
+    TagContext soon = c; soon.now = 10.30f;
+    h.check("tag: cooldown rejects a second tag", !tm.validate(soon).accepted, "%s at +0.30 s", tm.validate(soon).reason);
+    TagContext later = c; later.now = 11.20f;
+    h.check("tag: accepted again once the cooldown expires", tm.validate(later).accepted, "%s at +1.20 s", tm.validate(later).reason);
+  }
+
+  // ================================================= 13. game modes
+  h.section("GAME MODES");
+  {
+    auto fresh=[&](int modeIndex, int bots, RoundManager& m){
+      m.setup(h.tw.world, modeIndex, bots, h.tw.spawn, h.tw.spawnYaw);
+      InputState idle;
+      for(int i=0;i<200;i++) m.update(1.0f/60.0f, idle);   // past the 3 s countdown
+    };
+    auto place=[&](RoundManager& m, int a, int b, float dist){
+      auto& ps = m.participants();
+      ps[a].move.pos = Vec3(0.0f, 0.05f, 0.0f);
+      ps[b].move.pos = Vec3(dist, 0.05f, 0.0f);
+      ps[a].move.vel = Vec3(0,0,0);
+      ps[b].move.vel = Vec3(0,0,0);
+    };
+
+    // ---- classic: the tag moves to the player who was tagged
+    {
+      RoundManager m;
+      fresh(0, 2, m);
+      auto& ps = m.participants();
+      ps[0].isTagger = true; ps[0].state = PlayerState::Tagged;
+      ps[1].isTagger = false; ps[1].state = PlayerState::NotTagged;
+      place(m, 0, 1, 1.0f);
+      InputState idle;
+      m.update(1.0f/60.0f, idle);
+      h.check("classic: tagging passes the tag on", !ps[0].isTagger && ps[1].isTagger && ps[1].state == PlayerState::Tagged,
+              "tagger is now %s, tags made %d", ps[1].isTagger ? ps[1].name.c_str() : "nobody", ps[0].tagsMade);
+      h.check("classic: win condition is the clock", !m.mode()->isOver(ps, 1.0f) && m.mode()->isOver(ps, 100.0f),
+              "not over at 1 s, over at 100 s of a %.0f s round", (double)m.mode()->roundSeconds());
+    }
+
+    // ---- infection: every tag spreads it, survivors win on the clock
+    {
+      RoundManager m;
+      fresh(1, 3, m);
+      auto& ps = m.participants();
+      for(auto& p : ps){ p.infected = false; p.isTagger = false; p.state = PlayerState::NotTagged; }
+      ps[0].infected = true; ps[0].isTagger = true; ps[0].state = PlayerState::Tagged;
+      place(m, 0, 1, 1.0f);
+      InputState idle;
+      m.update(1.0f/60.0f, idle);
+      int infected = 0; for(auto& p : ps) if(p.infected) ++infected;
+      h.check("infection: a tag infects the target", ps[1].infected && infected == 2, "%d infected after one tag", infected);
+      for(auto& p : ps){ p.infected = true; }
+      h.check("infection: everyone infected ends the round", m.mode()->isOver(ps, 0.0f), "over with all infected");
+      for(auto& p : ps) p.infected = false;
+      h.check("infection: survivors win when the clock runs out", m.mode()->isOver(ps, 999.0f), "over on the clock with survivors");
+    }
+
+    // ---- freeze tag: tagged players freeze, team mates thaw them
+    {
+      RoundManager m;
+      fresh(2, 3, m);
+      auto& ps = m.participants();
+      ps[0].isTagger = true; ps[0].state = PlayerState::Tagged;
+      ps[1].isTagger = false; ps[1].state = PlayerState::NotTagged;
+      place(m, 0, 1, 1.0f);
+      InputState idle;
+      m.update(1.0f/60.0f, idle);
+      h.check("freeze: a tag freezes the target", ps[1].state == PlayerState::Frozen, "target state %s", playerStateName(ps[1].state));
+
+      // a thawed team mate stands next to them for the rescue window
+      ps[2].isTagger = false; ps[2].state = PlayerState::NotTagged;
+      ps[2].move.pos = Vec3(0.6f, 0.05f, 0.0f);
+      ps[1].move.pos = Vec3(0.0f, 0.05f, 0.0f);
+      for(int i=0;i<120;i++) m.mode()->update(ps, (float)i/60.0f, 1.0f/60.0f, h.tw.world);
+      h.check("freeze: a team mate can rescue a frozen player", ps[1].state == PlayerState::NotTagged,
+              "state after standing close for 2 s: %s", playerStateName(ps[1].state));
+
+      for(auto& p : ps){ if(!p.isTagger) p.state = PlayerState::Frozen; }
+      h.check("freeze: all runners frozen ends the round", m.mode()->isOver(ps, 0.0f), "over with every runner frozen");
+    }
+
+    // ---- last player standing: tags eliminate, the last survivor wins
+    {
+      RoundManager m;
+      fresh(3, 3, m);
+      auto& ps = m.participants();
+      ps[0].isTagger = true; ps[0].state = PlayerState::Tagged;
+      ps[1].isTagger = false; ps[1].state = PlayerState::NotTagged;
+      place(m, 0, 1, 1.0f);
+      InputState idle;
+      m.update(1.0f/60.0f, idle);
+      h.check("last standing: a tag eliminates the target", ps[1].state == PlayerState::Eliminated,
+              "target state %s", playerStateName(ps[1].state));
+      int alive = 0; for(auto& p : ps) if(p.active() && !p.isTagger) ++alive;
+      bool over = m.mode()->isOver(ps, 0.0f);
+      for(auto& p : ps) if(!p.isTagger && p.id != ps[2].id) p.state = PlayerState::Eliminated;
+      h.check("last standing: one survivor left ends the round", m.mode()->isOver(ps, 0.0f),
+              "%d survivors before trimming, over=%s", alive, over ? "yes" : "no");
+    }
+
+    // ---- results and the round manager
+    {
+      RoundManager m;
+      fresh(0, 3, m);
+      m.forceEndRound();
+      h.check("round: results are populated", m.phase() == RoundPhase::Results && !m.results().winner.empty() &&
+              (int)m.results().lines.size() == (int)m.participants().size(),
+              "winner '%s', %d placement lines, duration %.1f s", m.results().winner.c_str(),
+              (int)m.results().lines.size(), (double)m.results().duration);
+    }
+
+    // ---- bots actually play: they move and they tag
+    {
+      RoundManager m;
+      m.setup(h.tw.world, 0, 5, h.tw.spawn, h.tw.spawnYaw);
+      auto& ps = m.participants();
+      for(auto& p : ps){ p.isTagger = false; p.state = PlayerState::NotTagged; }
+      ps[2].isTagger = true; ps[2].state = PlayerState::Tagged;
+      Vec3 startPos = ps[2].move.pos;
+      InputState idle;
+      for(int i=0;i<(int)(20.0f*60.0f);i++) m.update(1.0f/60.0f, idle);
+      float moved = (ps[2].move.pos - startPos).len();
+      h.check("bots: bots move under the same controller", moved > 3.0f, "a bot travelled %.1f m in 20 s", (double)moved);
+      h.check("bots: bots tag each other", m.tagCount() > 0, "%d tags in a 20 s classic round with 5 bots", m.tagCount());
+    }
   }
 
   // ================================================= summary

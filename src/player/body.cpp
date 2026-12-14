@@ -4,8 +4,8 @@
 
 namespace tag {
 
-void buildPlayerBody(const MovementController& p, const HandController& hands, float yaw,
-                     float walkPhase, std::vector<SceneVertex>& out){
+void buildPlayerBody(const MovementController& p, const HandController* hands, float yaw,
+                     float walkPhase, Vec3 shirtIn, std::vector<SceneVertex>& out){
   float cy = std::cos(yaw), sy = std::sin(yaw);
   auto rot=[&](Vec3 l){ return Vec3(l.x*cy + l.z*sy, l.y, -l.x*sy + l.z*cy); };
   auto world=[&](Vec3 l){ Vec3 r = rot(l); return Vec3(p.pos.x + r.x, p.pos.y + r.y, p.pos.z + r.z); };
@@ -14,7 +14,7 @@ void buildPlayerBody(const MovementController& p, const HandController& hands, f
   float swing = (p.state == MoveState::Sliding) ? 0.0f : std::sin(walkPhase);
   float swing2 = (p.state == MoveState::Sliding) ? 0.0f : std::cos(walkPhase);
 
-  Vec3 shirt(0.28f, 0.52f, 0.72f), pants(0.22f, 0.24f, 0.30f), skin(0.86f, 0.72f, 0.56f);
+  Vec3 shirt = shirtIn, pants(0.22f, 0.24f, 0.30f), skin(0.86f, 0.72f, 0.56f);
   Vec3 shoes(0.16f, 0.16f, 0.18f);
 
   float hipY   = 0.92f * scale;
@@ -59,7 +59,14 @@ void buildPlayerBody(const MovementController& p, const HandController& hands, f
   for(int i=0;i<2;i++){
     float side = (i==0) ? 1.0f : -1.0f;
     Vec3 shoulder = world(Vec3(side*0.235f, chestY - 0.04f, 0.0f));
-    Vec3 hand = hands.hands[i].pos;
+    Vec3 hand;
+    if(hands){
+      hand = hands->hands[i].pos;
+    } else {
+      // no hand system on this body (bots): swing the arms with the walk cycle
+      float ph = swing * ((i==0) ? 1.0f : -1.0f);
+      hand = world(Vec3(side*0.30f, chestY - 0.40f, ph*0.22f));
+    }
     Vec3 dir = hand - shoulder;
     float len = dir.len();
     if(len < 0.06f){ hand = shoulder + rot(Vec3(side*0.05f, -0.35f, 0.12f)); }

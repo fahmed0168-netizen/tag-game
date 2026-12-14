@@ -3,14 +3,15 @@
 A multiplayer parkour tag game written in **pure C++17 + OpenGL 3.3, with no engine**.
 Windows 64-bit. Built for low-end hardware (NVIDIA GT 210, Core 2 Duo, 8 GB RAM).
 
-This repository currently contains **Phase 1 (project foundation)** and
-**Phase 2 (movement engine)** of the design: a hand-made platform layer, renderer and
-a complete movement system in a parkour test course. Menus, maps, lobby, tag rules,
+This repository currently contains **phases 1 to 4** of the design: a hand-made platform
+layer and renderer, a complete movement system, and the tag gameplay layer - player states,
+server-authoritative tag detection, cooldowns, four game modes, a round manager with a
+results screen, an in-round HUD, and simple bots you can play against. Menus, maps, lobby,
 cosmetics, audio and networking come later.
 
 ## Download
 
-Grab `TAG-GAME-v0.3.0-win64.zip` from the [latest release](../../releases/latest),
+Grab `TAG-GAME-v0.4.0-win64.zip` from the [latest release](../../releases/latest),
 unzip it anywhere and run `TAG-GAME.exe`. No installer, no runtime, no .NET, no
 Visual C++ redistributable.
 
@@ -25,7 +26,11 @@ Visual C++ redistributable.
 | Left Ctrl | crouch / slide (press while sprinting) |
 | Left Alt | wall climb (hold against a climbable wall, in the air) |
 | E | hand push (when hand propulsion is enabled) |
-| R | respawn |
+| V | switch first / third person camera |
+| 1 2 3 4 | pick mode: classic tag, infection, freeze tag, last standing |
+| B | add a bot (up to 7) |
+| N | remove a bot |
+| R | restart the round |
 | F1 | debug drawing |
 | F2 | toggle hand propulsion |
 | F5 | reload `movement.cfg` |
@@ -96,3 +101,21 @@ system. See [REPORT.md](REPORT.md) for the measured numbers and for what is not 
 ![vaulting](screenshots/23-vault.png)
 ![looking right](screenshots/29-look-mouse-right.png)
 ![third person](screenshots/31-third-person-run.png)
+
+## Tag gameplay
+
+Four modes, each with its own rules:
+
+- **Classic tag** - one tagger, tag a runner and they become the tagger. Most tags wins on time out.
+- **Infection** - the tagger infects runners; infected runners help hunt the rest. Tagger wins when everyone is infected.
+- **Freeze tag** - tagged runners freeze in place. Tagger wins when everyone is frozen; a round timer caps it.
+- **Last standing** - tagged runners are eliminated. Tagger wins when nobody is left.
+
+Every round runs a 3 second countdown, then play, then a results screen with the winner,
+round duration, your placement, the tags you made and how many times you were tagged.
+Tagging is decided in one place (`TagManager::validate` / `commit`), so a network layer
+can sit behind the same authority later.
+
+Bots use the same movement controller as you. They chase when they are the tagger, flee and
+weave when they are not, and they can tag and be tagged. Up to 7 of them, deciding 15 times
+a second.

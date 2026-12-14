@@ -154,4 +154,60 @@ everything else, and F5 reloads them.
 
 - Wall climb is bound to Left Alt and only works on surfaces flagged climbable.
 - Hand propulsion is implemented but off by default (`handPropulsion` in movement.cfg).
-- No audio, menus, maps, tag system or networking yet: those are phases 4 to 8 of the document and were out of scope for this build.
+- No audio, menus, maps, cosmetics or networking yet: those are later phases of the document and were out of scope for this build.
+
+
+# Phase 4 - tag gameplay
+
+## What was built
+
+- **Player states.** `NotTagged`, `Tagged`, `Frozen`, `Eliminated`, plus a per-player
+  "safe until" timestamp for the tag cooldown.
+- **Tag detection.** One authority, `TagManager`, with a single `validate()` / `commit()`
+  pair. Tag radius 1.70 m, 0.90 s per-player cooldown after a tag, 0.25 s global lockout so
+  two tags cannot land on the same frame. Nothing else in the game changes a player's state,
+  so a network layer can replace the caller without touching the rules.
+- **Four modes.** Classic tag, infection, freeze tag, last standing. Each is a `GameModeBase`
+  subclass that owns its own tag handling, win condition and status line.
+- **Round manager.** Countdown (3 s) -> Playing -> Results, with restart, forced end and a
+  results object carrying winner, duration, tag count and one line per player (placement,
+  tags made, times tagged).
+- **HUD.** Mode name, time left, your state, tags made, times tagged, player count, current
+  tagger, the mode's status line, and the full results block on the results screen.
+- **Mode and bot selection.** Keys 1-4 pick the mode, B and N add and remove bots, R restarts.
+  `--mode` and `--bots` on the command line do the same.
+- **Bots.** The same movement controller with a 15 Hz decision tick: chase when tagger, flee
+  and weave when not. Taggable and able to tag.
+
+## Checks
+
+`./build/tag-linux --selftest` -> **84 passed, 0 failed**. That is the 63 movement and camera
+checks from phases 2 and 3 plus 21 new ones: tag radius and cooldown, tagger transfer, no
+self-tag, no tag through a cooldown, infection spreading, freeze tag freezing, last standing
+eliminating, each mode's win condition, results content, and bots moving and tagging.
+
+## What I actually observed
+
+Ran the built Windows exe under wine with 5 bots in each of the four modes, scripted input,
+1280x720, and captured screenshots at 6.5 s and just after a tag in each mode:
+
+- Classic tag: 5 tag events in 7 s, local player left `NOT_TAGGED`, HUD tagger `BOT FIVE`.
+- Infection: local player `TAGGED` after 3 events, time left counting down.
+- Freeze tag: local player `FROZEN`.
+- Last standing: local player `ELIMINATED`.
+- 36 tag events logged across the four modes; every event printed the two players and the
+  distance the tag landed at (1.68 m, 1.19 m, 0.21 m and so on, all inside the 1.70 m radius).
+
+## What is NOT verified
+
+- **Bots versus a human.** No human has played a round. Bot difficulty, how fun the chase is
+  and whether the modes are balanced is unmeasured; it is tuned for "simple and cheap".
+- **Bots get a 1.12x speed multiplier when they are the tagger.** An equal-speed chaser never
+  closes the gap on an equal-speed runner, so rounds produced no tags. This is an AI aid, not
+  a rule change: the tag rules, radius and cooldowns are identical for everyone.
+- **Server authority is architectural, not networked.** "Server-authoritative tagging" here
+  means one `validate()`/`commit()` authority that a network layer can sit behind. There is no
+  server and no networking yet.
+- **Real Windows, real hardware, real mouse and keyboard** - same as before: wine under
+  Xvfb with scripted input, not a GT 210 and not a human at a desk.
+- **800x600** still not screenshotted.

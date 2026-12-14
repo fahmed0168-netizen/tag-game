@@ -32,6 +32,12 @@ static int mapKey(WPARAM vk){
     case VK_MENU: return KEY_LALT;
     case 'E': return KEY_E;
     case 'V': return KEY_V;
+    case '1': return KEY_1;
+    case '2': return KEY_2;
+    case '3': return KEY_3;
+    case '4': return KEY_4;
+    case 'B': return KEY_B;
+    case 'N': return KEY_N;
     case VK_ESCAPE: return KEY_ESC;
     case VK_TAB: return KEY_TAB;
     case VK_F1: return KEY_F1; case VK_F2: return KEY_F2; case VK_F5: return KEY_F5; case VK_F12: return KEY_F12;
